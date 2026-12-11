@@ -7,7 +7,6 @@ from rest_framework.test import APITestCase
 
 from accounts.models import User
 from movies.models import Movie, Rating, Watchlist
-from recommendations.models import Recommendation
 
 
 def _block_network(*args: Any, **kwargs: Any) -> None:
@@ -104,19 +103,6 @@ def create_watchlist_entry(
     return Watchlist.objects.create(user=user, movie=movie)
 
 
-def create_recommendation(
-    *,
-    tmdb_id: int = 550,
-    title: str = "Fight Club",
-    popularity: float = 85.5,
-) -> Recommendation:
-    return Recommendation.objects.create(
-        tmdb_id=tmdb_id,
-        title=title,
-        popularity=popularity,
-    )
-
-
 def build_tmdb_movie_detail(
     *,
     tmdb_id: int = 550,
@@ -146,6 +132,7 @@ def build_tmdb_movie_list_item(
     overview: str | None = "An insomniac office worker forms an underground fight club.",
     poster_path: str | None = "/fight_club.jpg",
     popularity: float = 85.5,
+    vote_average: float = 7.5,
     genre_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     item: dict[str, Any] = {
@@ -155,6 +142,7 @@ def build_tmdb_movie_list_item(
         "overview": overview,
         "poster_path": poster_path,
         "popularity": popularity,
+        "vote_average": vote_average,
     }
     if genre_ids is not None:
         item["genre_ids"] = genre_ids

@@ -1,50 +1,29 @@
-import logging
-from datetime import timedelta
-
-import requests
-from django.db import transaction
-from django.utils import timezone
 from rest_framework import viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from movies.permissions import IsAuthenticatedOrReadOnlyForMovies
-from movies.services import ServiceUnavailable
-from movies.tmdb import TMDbAPI, TMDbError
-from recommendations.models import Recommendation
-from recommendations.serializers import RecommendationSerializer
-
-logger = logging.getLogger(__name__)
+from recommendations.serializers import RecommendationResponseSerializer
+from recommendations.services import DEFAULT_LIMIT, MAX_LIMIT, get_recommendations_for_user
 
 
 class RecommendationViewSet(viewsets.ViewSet):
-    """ViewSet for retrieving movie recommendations.
-    - Fetches trending movies from TMDb and caches them in the database for 24 hours.
-    """
+    """Thin ViewSet delegating movie recommendations to recommendations.services."""
 
     permission_classes = [IsAuthenticatedOrReadOnlyForMovies]
 
-    def list(self, request):
-        cache_threshold = timezone.now() - timedelta(hours=24)
-        recommend = Recommendation.objects.filter(cached_at__gte=cache_threshold)
-        if not recommend.exists():
+    def list(self, request) -> Response:
+        raw_limit = request.query_params.get('limit')
+        if raw_limit is None:
+            limit = DEFAULT_LIMIT
+        else:
             try:
-                tmdb_data = TMDbAPI.get_trending_movies()
-            except (TMDbError, requests.RequestException) as exc:
-                logger.error("Error fetching recommendations from TMDb: %s", exc)
-                raise ServiceUnavailable("Recommendation service is temporarily unavailable.")
+                limit = int(raw_limit)
+            except ValueError:
+                raise ValidationError({'limit': 'Limit must be an integer.'})
+            if limit < 1 or limit > MAX_LIMIT:
+                raise ValidationError({'limit': f'Limit must be between 1 and {MAX_LIMIT}.'})
 
-            with transaction.atomic():
-                Recommendation.objects.all().delete()
-                Recommendation.objects.bulk_create(
-                    [
-                        Recommendation(
-                            tmdb_id=movie['id'],
-                            title=movie.get('title') or '',
-                            popularity=movie.get('popularity') or 0.0,
-                        )
-                        for movie in tmdb_data
-                    ]
-                )
-            recommend = Recommendation.objects.all()
-        serializer = RecommendationSerializer(recommend, many=True)
+        payload = get_recommendations_for_user(request.user, limit=limit)
+        serializer = RecommendationResponseSerializer(payload)
         return Response(serializer.data)

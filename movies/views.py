@@ -19,6 +19,7 @@ from movies.services import (
     upsert_movie_from_tmdb,
 )
 from movies.tmdb import TMDbAPI, TMDbError
+from recommendations.services import invalidate_user_recommendations
 
 logger = logging.getLogger(__name__)
 
@@ -105,17 +106,21 @@ class RatingViewSet(viewsets.ModelViewSet):
         with transaction.atomic():
             rating = serializer.save()
             recalculate_movie_average_rating(rating.movie_id)
+        invalidate_user_recommendations(rating.user_id)
 
     def perform_update(self, serializer) -> None:
         with transaction.atomic():
             rating = serializer.save()
             recalculate_movie_average_rating(rating.movie_id)
+        invalidate_user_recommendations(rating.user_id)
 
     def perform_destroy(self, instance: Rating) -> None:
         movie_id = instance.movie_id
+        user_id = instance.user_id
         with transaction.atomic():
             instance.delete()
             recalculate_movie_average_rating(movie_id)
+        invalidate_user_recommendations(user_id)
 
 
 class WatchlistViewSet(viewsets.ModelViewSet):
@@ -132,3 +137,12 @@ class WatchlistViewSet(viewsets.ModelViewSet):
         if self.request.user.is_staff:
             return qs.all()
         return qs.filter(user=self.request.user)
+
+    def perform_create(self, serializer) -> None:
+        entry = serializer.save()
+        invalidate_user_recommendations(entry.user_id)
+
+    def perform_destroy(self, instance: Watchlist) -> None:
+        user_id = instance.user_id
+        instance.delete()
+        invalidate_user_recommendations(user_id)

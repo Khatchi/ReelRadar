@@ -166,3 +166,25 @@ class TMDbAPI:
         }
         cache.set(cache_key, genre_map, MOVIE_CACHE_TTL_SECONDS)
         return genre_map
+
+    @staticmethod
+    def get_movie_recommendations(tmdb_id: int) -> list[dict[str, Any]]:
+        """Fetch TMDb recommendations for a movie (cached in Django cache for 24h)."""
+        cache_key = f"tmdb:recommendations:{tmdb_id}"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        url = f"{TMDbAPI.BASE_URL}/movie/{tmdb_id}/recommendations"
+        params = {
+            'api_key': settings.TMDB_API_KEY,
+            'language': 'en-US',
+        }
+
+        payload = TMDbAPI._get(url, params)
+        results = payload.get('results')
+        if not isinstance(results, list):
+            raise TMDbError("Missing 'results' list in TMDb recommendations response.")
+
+        cache.set(cache_key, results, MOVIE_CACHE_TTL_SECONDS)
+        return results
