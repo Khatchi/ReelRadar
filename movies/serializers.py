@@ -1,5 +1,7 @@
 from rest_framework import serializers
-from movies.models import User, Movie, Rating, Watchlist, Recommendation
+
+from movies.models import Movie, Rating, Recommendation, User, Watchlist
+
 
 class UserSerializer(serializers.ModelSerializer):
     """
@@ -29,28 +31,22 @@ class UserSerializer(serializers.ModelSerializer):
 
         read_only_fields = ['user_id', 'date_joined', 'created_at', 'updated_at']
 
-        extra_kwargs = {
-            'password': {'write_only': True} 
-        }
-
-    # methods to handle password hashing
-
     def create(self, validated_data):
         """Create user with hashed password"""
         return User.objects.create_user(**validated_data)
-    
+
     def update(self, instance, validated_data):
         """Update user and hash password if provided"""
         password = validated_data.pop('password', None)
-        
+
         # Update other fields
         instance = super().update(instance, validated_data)
-        
+
         # Hash and set password if provided
         if password:
             instance.set_password(password)
             instance.save()
-        
+
         return instance
 
 
@@ -67,7 +63,7 @@ class MovieSerializer(serializers.ModelSerializer):
 
         fields = [
             'tmdb_id',
-            'title', 
+            'title',
             'release_year',
             'overview',
             'poster_path',

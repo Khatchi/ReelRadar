@@ -1,37 +1,37 @@
-from rest_framework import viewsets, permissions, status
-from rest_framework.response import Response
-from rest_framework.decorators import action
-from django.utils import timezone
-from datetime import timedelta
-from django.db.models import Avg
-import requests
 import logging
-from movies.models import Movie, Rating, Recommendation, User, Watchlist
-from movies.serializers import MovieSerializer, RatingSerializer, RecommendationSerializer,  UserSerializer, WatchlistSerializer
-from movies.tmdb import TMDbAPI
+from datetime import timedelta
+
+import requests
+from django.db.models import Avg
+from django.utils import timezone
+from rest_framework import permissions, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+
+from movies.models import Movie, Rating, Recommendation, User, Watchlist
 from movies.permissions import IsAuthenticatedOrReadOnlyForMovies, MovieAccessPermission
-
-
-# Create your views here.
+from movies.serializers import (
+    MovieSerializer,
+    RatingSerializer,
+    RecommendationSerializer,
+    UserSerializer,
+    WatchlistSerializer,
+)
+from movies.tmdb import TMDbAPI
 
 
 class UserViewSet(viewsets.ModelViewSet):
     """
-    A simple ViewSet for viewing and editing users.
-    - Allows users to retrieve their own profile information.
-    - Uses UserSerializer to serialize user data.
-    - Only allows authenticated users to access their own data.
-    - Provides a custom get_object method to return the current user.
-    - Uses Django's built-in permissions to restrict access.
-    - Supports listing all users, but typically restricted to admin users.
-    - Uses ModelViewSet for CRUD operations on User model.
+    ViewSet for viewing and editing users.
+    - Regular users can retrieve and update their own profile.
+    - Staff users can list, create, update, and delete any user.
     """
-    
+
     serializer_class = UserSerializer
     permission_classes = [permissions.IsAuthenticated]
     queryset = User.objects.all()
-    
+
 
     def get_queryset(self):
         """
@@ -77,7 +77,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
     - Automatically caches movie details for 24 hours
     - Handles all TMDb API interactions transparently
     """
-    
+
     queryset = Movie.objects.all()
     serializer_class = MovieSerializer
     lookup_field = 'tmdb_id'
@@ -92,7 +92,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
         Overrides default get_object to implement custom caching logic.
         """
         tmdb_id = self.kwargs.get('tmdb_id')
-        
+
         try:
             tmdb_id = int(tmdb_id)
         except (ValueError, TypeError):
@@ -103,14 +103,14 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             # Check for cached version (less than 24 hours old)
             cache_threshold = timezone.now() - timedelta(hours=24)
             movie = Movie.objects.filter(
-                tmdb_id=tmdb_id, 
+                tmdb_id=tmdb_id,
                 cached_at__gte=cache_threshold
             ).first()
 
             if not movie:
                 # Fetch from TMDb API if not cached or cache expired
                 tmdb_data = TMDbAPI.get_movie_details(tmdb_id)
-                
+
                 if not tmdb_data.get('genres'):
                     logger.error(f"No genres found for movie {tmdb_id}")
                     raise status.HTTP_404_NOT_FOUND("No genres found for this movie")
@@ -125,7 +125,6 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                         'poster_path': tmdb_data.get('poster_path', ''),
                         'genres': [g['name'] for g in tmdb_data.get('genres', [])],
                         'popularity': tmdb_data.get('popularity', 0.0),
-                        'cached_at': timezone.now(),
                     }
                 )
                 logger.info(f"{'Created' if created else 'Updated'} movie: {movie.title}")
@@ -157,7 +156,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                 time_window = 'day'
 
             movies_data = TMDbAPI.get_trending_movies(time_window)
-            
+
             # Store trending movies in database for caching
             movies = []
             for movie_data in movies_data[:20]:  # Limit to 20 movies
@@ -169,7 +168,6 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                         'overview': movie_data.get('overview', ''),
                         'poster_path': movie_data.get('poster_path', ''),
                         'popularity': movie_data.get('popularity', 0.0),
-                        'cached_at': timezone.now(),
                     }
                 )
                 movies.append(movie)
@@ -180,7 +178,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
         except Exception as e:
             logger.error(f"Error fetching trending movies: {str(e)}")
             return Response(
-                {'error': 'Failed to fetch trending movies'}, 
+                {'error': 'Failed to fetch trending movies'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
@@ -194,14 +192,14 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                     genre_ids = [int(x.strip()) for x in genre_ids.split(',')]
                 except ValueError:
                     return Response(
-                        {'error': 'Invalid genre IDs format'}, 
+                        {'error': 'Invalid genre IDs format'},
                         status=status.HTTP_400_BAD_REQUEST
                     )
             else:
                 genre_ids = None
 
             movies_data = TMDbAPI.discover_movies(genre_ids)
-            
+
             # Store discovered movies in database
             movies = []
             for movie_data in movies_data[:20]:  # Limit to 20 movies
@@ -213,7 +211,6 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                         'overview': movie_data.get('overview', ''),
                         'poster_path': movie_data.get('poster_path', ''),
                         'popularity': movie_data.get('popularity', 0.0),
-                        'cached_at': timezone.now(),
                     }
                 )
                 movies.append(movie)
@@ -224,23 +221,10 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
         except Exception as e:
             logger.error(f"Error discovering movies: {str(e)}")
             return Response(
-                {'error': 'Failed to discover movies'}, 
+                {'error': 'Failed to discover movies'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE
             )
 
-    def list(self, request):
-        """List all cached movies with pagination."""
-        queryset = self.filter_queryset(self.get_queryset())
-        page = self.paginate_queryset(queryset)
-        
-        if page is not None:
-            serializer = self.get_serializer(page, many=True)
-            return self.get_paginated_response(serializer.data)
-
-        serializer = self.get_serializer(queryset, many=True)
-        return Response(serializer.data)
-
-   
     def destroy(self, request, *args, **kwargs):
         """Allow deletion of cached movies."""
         return super().destroy(request, *args, **kwargs)
@@ -248,40 +232,35 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class RatingViewSet(viewsets.ModelViewSet):
-    """Viewset for managing movie ratings.
-    - Allows users to create, retrieve, update, and delete ratings.
-    - Automatically calculates and updates the average rating for movies.
-    - Uses RatingSerializer to serialize rating data.
-    - Requires user authentication for all actions.
-    - Supports listing all ratings, but typically restricted to admin users.
-    - Uses ModelViewSet for CRUD operations on Rating model.
+    """ViewSet for managing movie ratings.
+    - Requires user authentication.
+    - Updates the cached movie's average_rating on create.
     """
 
     queryset = Rating.objects.all()
-    
+
     serializer_class = RatingSerializer
 
     permission_classes = [permissions.IsAuthenticated]
-  
+
 
     def perform_create(self, serializer):
         """Override to set the user automatically when creating a rating."""
         serializer.save(user=self.request.user)
         # Update average rating
         tmdb_id = serializer.validated_data['tmdb_id']
-        avg_rating = Rating.objects.filter(tmdb_id=tmdb_id).aggregate(Avg('rating'))['rating__avg'] or 0.0
+        avg_rating = (
+            Rating.objects.filter(tmdb_id=tmdb_id).aggregate(Avg('rating'))['rating__avg'] or 0.0
+        )
         Movie.objects.filter(tmdb_id=tmdb_id).update(average_rating=avg_rating)
 
 
 class WatchlistViewSet(viewsets.ModelViewSet):
-    """Viewset for managing user watchlists.
-    - Allows users to add and remove movies from their watchlist.
-    - Requires user authentication for all actions.
-    - Uses WatchlistSerializer to serialize watchlist data.
-    - Supports listing all watchlist items for the authenticated user.
-    - Uses ModelViewSet for CRUD operations on Watchlist model.
+    """ViewSet for managing user watchlists.
+    - Requires user authentication.
+    - Sets the authenticated user as owner on create.
     """
-    
+
     queryset = Watchlist.objects.all()
     serializer_class = WatchlistSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -295,23 +274,16 @@ class WatchlistViewSet(viewsets.ModelViewSet):
 
 
 class RecommendationViewSet(viewsets.ViewSet):
-    """Viewset for retrieving movie recommendations.
-    - Fetches movie recommendations from TMDb API.
-    - Caches results for 24 hours to reduce API calls.
-    - Uses RecommendationSerializer to serialize recommendation data.
-    - Provides a list action to retrieve recommendations.
-    - Automatically clears old cache entries before fetching new data.
-    - Uses TMDbAPI to interact with TMDb for trending movies.
-    - Supports listing trending movies with pagination.
-    - Automatically updates the cache with new trending movies.
-    - Handles errors gracefully and logs them for debugging.
+    """ViewSet for retrieving movie recommendations.
+    - Fetches trending movies from TMDb and caches them in the database for 24 hours.
     """
 
     permission_classes = [IsAuthenticatedOrReadOnlyForMovies]
 
     def list(self, request):
         # Check cache
-        recommend = Recommendation.objects.filter(cached_at__gte=timezone.now() - timedelta(hours=24))
+        cache_threshold = timezone.now() - timedelta(hours=24)
+        recommend = Recommendation.objects.filter(cached_at__gte=cache_threshold)
         if not recommend.exists():
             # Fetch from TMDb
             tmdb_data = TMDbAPI.get_trending_movies()

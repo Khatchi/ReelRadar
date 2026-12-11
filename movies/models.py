@@ -1,8 +1,8 @@
 import uuid
-from django.db import models
-from django.contrib.auth.models import AbstractUser
 
-# Create your models here.
+from django.contrib.auth.models import AbstractUser
+from django.db import models
+
 
 class User(AbstractUser):
     """
@@ -33,7 +33,7 @@ class User(AbstractUser):
         """returns a string representation of the user."""
         return f"User: {self.username} (ID: {self.user_id})"\
             if self.username else "User: Anonymous"
-    
+
     class Meta:
         """Meta options for the User model."""
 
@@ -55,7 +55,7 @@ class Movie(models.Model):
 
     release_year = models.IntegerField()
 
-    overview = models.TextField(blank=True)  
+    overview = models.TextField(blank=True)
 
     poster_path = models.CharField(max_length=255, blank=True)
 
@@ -67,11 +67,11 @@ class Movie(models.Model):
 
     cached_at = models.DateTimeField(auto_now=True)
 
-    
+
     def __str__(self):
         """returns a string representation of the movie."""
         return f"{self.title} ({self.release_year})"
-    
+
     class Meta:
         """Meta options for the movie model."""
 
@@ -128,7 +128,7 @@ class Watchlist(models.Model):
     def __str__(self):
         """returns a string representation of the watchlist entry."""
         return f"Watchlist entry for {self.user.username} - TMDB ID {self.tmdb_id}"
-    
+
 
     class Meta:
         """Meta options for the Watchlist model."""
@@ -157,11 +157,11 @@ class Recommendation(models.Model):
     cached_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        """returns a string representation of the trending movie."""
-        return f"Trending Movie: {self.title} (TMDB ID: {self.tmdb_id})"
-    
+        """Return a string representation of the recommendation."""
+        return f"Recommendation: {self.title} (TMDB ID: {self.tmdb_id})"
+
     class Meta:
-        """Meta options for the TrendingMovie model."""
+        """Meta options for the Recommendation model."""
 
         ordering = ['-popularity']
 

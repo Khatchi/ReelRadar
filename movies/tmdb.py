@@ -1,7 +1,8 @@
+from datetime import timedelta
+
 import requests
 from django.conf import settings
 from django.core.cache import cache
-from datetime import timedelta
 
 
 class TMDbAPI:
@@ -13,10 +14,6 @@ class TMDbAPI:
     - Uses Django's cache framework to store results.
     - Requires TMDb API key to be set in Django settings.
     """
-
-    # def __init__(self):
-    #     self.access_token = settings.TMDB_API_KEY
-    #     self.base_url = "https://api.themoviedb.org/3/"
 
     BASE_URL = "https://api.themoviedb.org/3"
     CACHE_TIMEOUT = timedelta(hours=24).total_seconds()
@@ -31,7 +28,7 @@ class TMDbAPI:
         cached = cache.get(cache_key)
         if cached:
             return cached
-        
+
 
         url = f"{TMDbAPI.BASE_URL}/movie/{tmdb_id}"
         params = {
@@ -45,9 +42,9 @@ class TMDbAPI:
 
         cache.set(cache_key, data, TMDbAPI.CACHE_TIMEOUT)
         return data
-    
 
-    
+
+
     @staticmethod
     def get_trending_movies(time_window='day'):
         """
@@ -58,7 +55,7 @@ class TMDbAPI:
         cached = cache.get(cache_key)
         if cached:
             return cached
-        
+
 
         url = f"{TMDbAPI.BASE_URL}/trending/movie/{time_window}"
         params = {
@@ -81,7 +78,7 @@ class TMDbAPI:
         cached = cache.get(cache_key)
         if cached:
             return cached
-        
+
         url = f"{TMDbAPI.BASE_URL}/discover/movie"
         params = {
             'api_key': settings.TMDB_API_KEY,
@@ -90,7 +87,7 @@ class TMDbAPI:
 
         if genre_ids:
             params['with_genres'] = ','.join(map(str, genre_ids))
-        
+
         response = requests.get(url, params=params)
         response.raise_for_status()
         data = response.json()['results']

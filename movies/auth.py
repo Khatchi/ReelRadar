@@ -10,12 +10,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     @classmethod
     def get_token(cls, user):
         token = super().get_token(user)
-
-        # Add custom claims to the token if needed
-        token['user_id'] = str(user.id)
         token['username'] = user.username
         return token
-    
+
     def validate(self, attrs):
         data = super().validate(attrs)
         # Include user_id in the response data

@@ -1,5 +1,10 @@
+.venv/
 venv/
-migrations/
 __pycache__/
+*.py[cod]
 .env
 *.log
+.ruff_cache/
+.coverage
+db.sqlite3
+staticfiles/
