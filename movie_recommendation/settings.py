@@ -81,6 +81,7 @@ REST_FRAMEWORK = {
         'rest_framework.filters.SearchFilter',
         'rest_framework.filters.OrderingFilter',
     ],
+    'EXCEPTION_HANDLER': 'movie_recommendation.exceptions.custom_exception_handler',
 }
 
 # Middleware

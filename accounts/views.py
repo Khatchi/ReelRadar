@@ -1,5 +1,5 @@
 from rest_framework import generics, permissions, status, viewsets
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
@@ -70,10 +70,7 @@ class LogoutView(APIView):
             token = RefreshToken(serializer.validated_data['refresh'])
             token.blacklist()
         except TokenError:
-            return Response(
-                {'detail': 'Invalid or expired refresh token.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            raise ValidationError({'refresh': ['Invalid or expired refresh token.']})
         return Response(status=status.HTTP_205_RESET_CONTENT)
 
 

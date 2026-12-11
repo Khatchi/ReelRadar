@@ -17,7 +17,7 @@ class JWTAuthTests(BaseAPITestCase):
 
     def _login(self, email: str | None = None, password: str | None = None):
         return self.client.post(
-            reverse("token_obtain_pair"),
+            reverse("v1:token_obtain_pair"),
             {
                 "email": email or self.user.email,
                 "password": password or self.password,
@@ -41,7 +41,7 @@ class JWTAuthTests(BaseAPITestCase):
         old_refresh = login.data["refresh"]
 
         refresh_resp = self.client.post(
-            reverse("token_refresh"),
+            reverse("v1:token_refresh"),
             {"refresh": old_refresh},
             format="json",
         )
@@ -51,7 +51,7 @@ class JWTAuthTests(BaseAPITestCase):
         self.assertNotEqual(refresh_resp.data["refresh"], old_refresh)
 
         reuse_resp = self.client.post(
-            reverse("token_refresh"),
+            reverse("v1:token_refresh"),
             {"refresh": old_refresh},
             format="json",
         )
@@ -63,14 +63,14 @@ class JWTAuthTests(BaseAPITestCase):
         self.authenticate(self.user)
 
         logout_resp = self.client.post(
-            reverse("auth-logout"),
+            reverse("v1:auth-logout"),
             {"refresh": refresh_token},
             format="json",
         )
         self.assertEqual(logout_resp.status_code, status.HTTP_205_RESET_CONTENT)
 
         reuse_resp = self.client.post(
-            reverse("token_refresh"),
+            reverse("v1:token_refresh"),
             {"refresh": refresh_token},
             format="json",
         )
@@ -79,11 +79,11 @@ class JWTAuthTests(BaseAPITestCase):
     def test_logout_with_invalid_or_missing_token_returns_400(self) -> None:
         self.authenticate(self.user)
 
-        missing_resp = self.client.post(reverse("auth-logout"), {}, format="json")
+        missing_resp = self.client.post(reverse("v1:auth-logout"), {}, format="json")
         self.assertEqual(missing_resp.status_code, status.HTTP_400_BAD_REQUEST)
 
         invalid_resp = self.client.post(
-            reverse("auth-logout"),
+            reverse("v1:auth-logout"),
             {"refresh": "not-a-valid-jwt"},
             format="json",
         )
@@ -91,14 +91,14 @@ class JWTAuthTests(BaseAPITestCase):
 
     def test_logout_requires_authentication(self) -> None:
         response = self.client.post(
-            reverse("auth-logout"),
+            reverse("v1:auth-logout"),
             {"refresh": "some-token"},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_auth_login_throttling_returns_429(self) -> None:
-        url = reverse("token_obtain_pair")
+        url = reverse("v1:token_obtain_pair")
         for _ in range(10):
             resp = self.client.post(
                 url,
@@ -119,7 +119,7 @@ class RegisterTests(BaseAPITestCase):
     def test_public_registration_creates_non_staff_user_with_hashed_password(self) -> None:
         raw_password = "UniqueStrongPass!99"
         response = self.client.post(
-            reverse("auth-register"),
+            reverse("v1:auth-register"),
             {
                 "username": "newuser",
                 "email": "newuser@example.com",
@@ -140,7 +140,7 @@ class RegisterTests(BaseAPITestCase):
 
     def test_registration_ignores_privilege_escalation_fields(self) -> None:
         response = self.client.post(
-            reverse("auth-register"),
+            reverse("v1:auth-register"),
             {
                 "username": "sneaky",
                 "email": "sneaky@example.com",
@@ -160,7 +160,7 @@ class RegisterTests(BaseAPITestCase):
 
     def test_registration_rejects_mismatched_and_weak_passwords(self) -> None:
         mismatch = self.client.post(
-            reverse("auth-register"),
+            reverse("v1:auth-register"),
             {
                 "username": "mismatch",
                 "email": "mismatch@example.com",
@@ -172,7 +172,7 @@ class RegisterTests(BaseAPITestCase):
         self.assertEqual(mismatch.status_code, status.HTTP_400_BAD_REQUEST)
 
         weak = self.client.post(
-            reverse("auth-register"),
+            reverse("v1:auth-register"),
             {
                 "username": "weakuser",
                 "email": "weak@example.com",
@@ -184,7 +184,7 @@ class RegisterTests(BaseAPITestCase):
         self.assertEqual(weak.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_registration_throttling_returns_429(self) -> None:
-        url = reverse("auth-register")
+        url = reverse("v1:auth-register")
         for idx in range(10):
             resp = self.client.post(
                 url,
@@ -222,12 +222,12 @@ class CurrentUserAndPasswordChangeTests(BaseAPITestCase):
         )
 
     def test_me_requires_authentication(self) -> None:
-        response = self.client.get(reverse("auth-me"))
+        response = self.client.get(reverse("v1:auth-me"))
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_me_get_and_patch_safe_fields_only(self) -> None:
         self.authenticate(self.user)
-        url = reverse("auth-me")
+        url = reverse("v1:auth-me")
 
         get_resp = self.client.get(url)
         self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
@@ -256,7 +256,7 @@ class CurrentUserAndPasswordChangeTests(BaseAPITestCase):
 
     def test_password_change_updates_password_and_blacklists_refresh_tokens(self) -> None:
         login = self.client.post(
-            reverse("token_obtain_pair"),
+            reverse("v1:token_obtain_pair"),
             {"email": self.user.email, "password": self.password},
             format="json",
         )
@@ -265,7 +265,7 @@ class CurrentUserAndPasswordChangeTests(BaseAPITestCase):
 
         new_password = "BrandNewStrongPass!456"
         change_resp = self.client.post(
-            reverse("auth-password-change"),
+            reverse("v1:auth-password-change"),
             {
                 "old_password": self.password,
                 "new_password": new_password,
@@ -280,7 +280,7 @@ class CurrentUserAndPasswordChangeTests(BaseAPITestCase):
 
         # Previously issued refresh token must now be rejected.
         refresh_resp = self.client.post(
-            reverse("token_refresh"),
+            reverse("v1:token_refresh"),
             {"refresh": old_refresh},
             format="json",
         )
@@ -288,7 +288,7 @@ class CurrentUserAndPasswordChangeTests(BaseAPITestCase):
 
     def test_password_change_rejects_wrong_old_or_weak_new_password(self) -> None:
         self.authenticate(self.user)
-        url = reverse("auth-password-change")
+        url = reverse("v1:auth-password-change")
 
         wrong_old = self.client.post(
             url,
@@ -325,12 +325,12 @@ class UserViewSetTests(BaseAPITestCase):
         )
 
     def test_anonymous_cannot_access_users_endpoint(self) -> None:
-        response = self.client.get(reverse("user-list"))
+        response = self.client.get(reverse("v1:user-list"))
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_regular_user_list_returns_only_self(self) -> None:
         self.authenticate(self.user)
-        response = self.client.get(reverse("user-list"))
+        response = self.client.get(reverse("v1:user-list"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["count"], 1)
         self.assertEqual(len(response.data["results"]), 1)
@@ -338,7 +338,7 @@ class UserViewSetTests(BaseAPITestCase):
 
     def test_regular_user_can_retrieve_and_update_own_profile(self) -> None:
         self.authenticate(self.user)
-        url = reverse("user-detail", kwargs={"pk": self.user.user_id})
+        url = reverse("v1:user-detail", kwargs={"pk": self.user.user_id})
 
         get_resp = self.client.get(url)
         self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
@@ -352,7 +352,7 @@ class UserViewSetTests(BaseAPITestCase):
     def test_regular_user_cannot_create_user(self) -> None:
         self.authenticate(self.user)
         response = self.client.post(
-            reverse("user-list"),
+            reverse("v1:user-list"),
             {
                 "username": "newbie",
                 "email": "newbie@example.com",
@@ -365,25 +365,25 @@ class UserViewSetTests(BaseAPITestCase):
     def test_regular_user_cannot_delete_self_or_other_user(self) -> None:
         self.authenticate(self.user)
         own_resp = self.client.delete(
-            reverse("user-detail", kwargs={"pk": self.user.user_id})
+            reverse("v1:user-detail", kwargs={"pk": self.user.user_id})
         )
         self.assertEqual(own_resp.status_code, status.HTTP_403_FORBIDDEN)
 
         other_resp = self.client.delete(
-            reverse("user-detail", kwargs={"pk": self.other.user_id})
+            reverse("v1:user-detail", kwargs={"pk": self.other.user_id})
         )
         self.assertEqual(other_resp.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_staff_can_list_create_update_and_delete_users(self) -> None:
         self.authenticate(self.staff)
 
-        list_resp = self.client.get(reverse("user-list"))
+        list_resp = self.client.get(reverse("v1:user-list"))
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(list_resp.data["count"], 3)
         self.assertEqual(len(list_resp.data["results"]), 3)
 
         create_resp = self.client.post(
-            reverse("user-list"),
+            reverse("v1:user-list"),
             {
                 "username": "charlie",
                 "email": "charlie@example.com",
@@ -395,14 +395,14 @@ class UserViewSetTests(BaseAPITestCase):
         created_id = create_resp.data["user_id"]
 
         patch_resp = self.client.patch(
-            reverse("user-detail", kwargs={"pk": created_id}),
+            reverse("v1:user-detail", kwargs={"pk": created_id}),
             {"last_name": "Chaplin"},
             format="json",
         )
         self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
 
         delete_resp = self.client.delete(
-            reverse("user-detail", kwargs={"pk": created_id})
+            reverse("v1:user-detail", kwargs={"pk": created_id})
         )
         self.assertEqual(delete_resp.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(User.objects.filter(user_id=created_id).exists())
@@ -411,7 +411,7 @@ class UserViewSetTests(BaseAPITestCase):
         self.authenticate(self.staff)
         raw_initial = "InitialPass123!"
         create_resp = self.client.post(
-            reverse("user-list"),
+            reverse("v1:user-list"),
             {
                 "username": "hasheduser",
                 "email": "hashed@example.com",
@@ -426,7 +426,7 @@ class UserViewSetTests(BaseAPITestCase):
 
         raw_updated = "UpdatedPass456!"
         patch_resp = self.client.patch(
-            reverse("user-detail", kwargs={"pk": created.user_id}),
+            reverse("v1:user-detail", kwargs={"pk": created.user_id}),
             {"password": raw_updated},
             format="json",
         )
@@ -438,7 +438,7 @@ class UserViewSetTests(BaseAPITestCase):
     def test_user_serializer_rejects_weak_password(self) -> None:
         self.authenticate(self.staff)
         response = self.client.post(
-            reverse("user-list"),
+            reverse("v1:user-list"),
             {
                 "username": "weakstaffuser",
                 "email": "weakstaff@example.com",
@@ -451,7 +451,7 @@ class UserViewSetTests(BaseAPITestCase):
     def test_regular_user_cannot_modify_is_active(self) -> None:
         self.authenticate(self.user)
         response = self.client.patch(
-            reverse("user-detail", kwargs={"pk": self.user.user_id}),
+            reverse("v1:user-detail", kwargs={"pk": self.user.user_id}),
             {"is_active": False, "is_staff": True, "is_superuser": True},
             format="json",
         )

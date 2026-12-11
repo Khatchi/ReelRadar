@@ -4,6 +4,8 @@ from typing import Any
 import requests
 from django.conf import settings
 from django.core.cache import cache
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
 class TMDbError(Exception):
@@ -26,19 +28,47 @@ def normalize_discover_cache_key(genre_ids: list[int] | None) -> str:
     return f"tmdb:discover:{normalized}"
 
 
+def build_tmdb_session(*, backoff_factor: float = 0.3) -> requests.Session:
+    """Build a requests.Session configured with bounded retries for transient errors."""
+    retry = Retry(
+        total=2,
+        connect=2,
+        read=2,
+        status=2,
+        backoff_factor=backoff_factor,
+        backoff_max=2.0,
+        status_forcelist=(429, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+        respect_retry_after_header=True,
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
 class TMDbAPI:
     """Client for interacting with The Movie Database (TMDb) v3 API."""
 
     BASE_URL = "https://api.themoviedb.org/3"
     REQUEST_TIMEOUT = 10
+    _session: requests.Session | None = None
 
-    @staticmethod
-    def _get(url: str, params: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def _get_session(cls) -> requests.Session:
+        if cls._session is None:
+            cls._session = build_tmdb_session()
+        return cls._session
+
+    @classmethod
+    def _get(cls, url: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
-            response = requests.get(
+            response = cls._get_session().get(
                 url,
                 params=params,
-                timeout=TMDbAPI.REQUEST_TIMEOUT,
+                timeout=cls.REQUEST_TIMEOUT,
             )
             if response.status_code == 404:
                 raise TMDbNotFoundError("Resource not found on TMDb.")

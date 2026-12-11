@@ -1,8 +1,5 @@
 """
 URL configuration for movie_recommendation project.
-
-The `urlpatterns` list routes URLs to views. For more information please see:
-    https://docs.djangoproject.com/en/5.2/topics/http/urls/
 """
 
 from django.contrib import admin
@@ -27,29 +24,28 @@ schema_view = get_schema_view(
     permission_classes=(permissions.AllowAny,),
 )
 
-router = DefaultRouter()
-router.register(r'users', UserViewSet, basename='user')
-router.register(r'movies', MovieViewSet, basename='movie')
-router.register(r'ratings', RatingViewSet, basename='rating')
-router.register(r'watchlist', WatchlistViewSet, basename='watchlist')
-router.register(r'recommendations', RecommendationViewSet, basename='recommendation')
+v1_router = DefaultRouter()
+v1_router.register(r'users', UserViewSet, basename='user')
+v1_router.register(r'movies', MovieViewSet, basename='movie')
+v1_router.register(r'ratings', RatingViewSet, basename='rating')
+v1_router.register(r'watchlist', WatchlistViewSet, basename='watchlist')
+v1_router.register(r'recommendations', RecommendationViewSet, basename='recommendation')
 
+v1_urlpatterns = [
+    path('', include(v1_router.urls)),
+    path('auth/', include('accounts.urls')),
+    path('token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('token/refresh/', CustomTokenRefreshView.as_view(), name='token_refresh'),
+]
 
 urlpatterns = [
     path('admin/', admin.site.urls),
-    path('api/', include(router.urls)),
+    path('api/v1/', include((v1_urlpatterns, 'v1'))),
 
-    # Swagger documentation
+    # Swagger and ReDoc documentation
     path('swagger/', schema_view.with_ui('swagger', cache_timeout=0), name='schema-swagger-ui'),
-
-    # Documentation endpoints
     path('api/docs/', schema_view.with_ui('redoc', cache_timeout=0), name='schema-redoc'),
 
-    # rest_framework authentication
+    # Browsable API session login
     path('api-auth/', include('rest_framework.urls')),
-
-    # Account & JWT authentication endpoints
-    path('api/auth/', include('accounts.urls')),
-    path('api/token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/token/refresh/', CustomTokenRefreshView.as_view(), name='token_refresh'),
 ]

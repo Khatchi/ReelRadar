@@ -30,7 +30,7 @@ class RecommendationViewSetTests(BaseAPITestCase):
             build_tmdb_movie_list_item(tmdb_id=102, title="Movie B", popularity=75.0),
         ]
 
-        response = self.client.get(reverse("recommendation-list"))
+        response = self.client.get(reverse("v1:recommendation-list"))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_trending.assert_called_once()
@@ -44,7 +44,7 @@ class RecommendationViewSetTests(BaseAPITestCase):
         create_recommendation(tmdb_id=201, title="Cached Rec", popularity=88.0)
         self.authenticate(self.user)
 
-        response = self.client.get(reverse("recommendation-list"))
+        response = self.client.get(reverse("v1:recommendation-list"))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_trending.assert_not_called()
@@ -63,7 +63,7 @@ class RecommendationViewSetTests(BaseAPITestCase):
             build_tmdb_movie_list_item(tmdb_id=302, title="Fresh Rec", popularity=95.0),
         ]
 
-        response = self.client.get(reverse("recommendation-list"))
+        response = self.client.get(reverse("v1:recommendation-list"))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_trending.assert_called_once()
@@ -71,7 +71,7 @@ class RecommendationViewSetTests(BaseAPITestCase):
         self.assertEqual(response.data[0]["tmdb_id"], 302)
 
     def test_anonymous_cannot_post_to_recommendations(self) -> None:
-        response = self.client.post(reverse("recommendation-list"), {}, format="json")
+        response = self.client.post(reverse("v1:recommendation-list"), {}, format="json")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     @patch("recommendations.views.TMDbAPI.get_trending_movies")
@@ -80,7 +80,7 @@ class RecommendationViewSetTests(BaseAPITestCase):
     ) -> None:
         mock_trending.side_effect = requests.RequestException("TMDb unavailable")
 
-        response = self.client.get(reverse("recommendation-list"))
+        response = self.client.get(reverse("v1:recommendation-list"))
 
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
 
@@ -90,7 +90,7 @@ class RecommendationViewSetTests(BaseAPITestCase):
     ) -> None:
         mock_trending.side_effect = TMDbError("sensitive upstream detail")
 
-        response = self.client.get(reverse("recommendation-list"))
+        response = self.client.get(reverse("v1:recommendation-list"))
 
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertNotIn("sensitive upstream detail", str(response.data))

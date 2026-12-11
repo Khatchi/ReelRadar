@@ -4,10 +4,11 @@ from datetime import timedelta
 import requests
 from django.db import transaction
 from django.utils import timezone
-from rest_framework import status, viewsets
+from rest_framework import viewsets
 from rest_framework.response import Response
 
 from movies.permissions import IsAuthenticatedOrReadOnlyForMovies
+from movies.services import ServiceUnavailable
 from movies.tmdb import TMDbAPI, TMDbError
 from recommendations.models import Recommendation
 from recommendations.serializers import RecommendationSerializer
@@ -30,10 +31,7 @@ class RecommendationViewSet(viewsets.ViewSet):
                 tmdb_data = TMDbAPI.get_trending_movies()
             except (TMDbError, requests.RequestException) as exc:
                 logger.error("Error fetching recommendations from TMDb: %s", exc)
-                return Response(
-                    {'error': 'Recommendation service is temporarily unavailable.'},
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                )
+                raise ServiceUnavailable("Recommendation service is temporarily unavailable.")
 
             with transaction.atomic():
                 Recommendation.objects.all().delete()

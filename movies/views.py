@@ -2,9 +2,9 @@ import logging
 
 import requests
 from django.db import transaction
-from rest_framework import status, viewsets
+from rest_framework import viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 
 from movies.filters import MovieFilter, RatingFilter, WatchlistFilter
@@ -12,6 +12,7 @@ from movies.models import Movie, Rating, Watchlist
 from movies.permissions import IsOwnerOrAdmin, MovieAccessPermission
 from movies.serializers import MovieSerializer, RatingSerializer, WatchlistSerializer
 from movies.services import (
+    ServiceUnavailable,
     get_genre_map,
     get_or_fetch_movie,
     recalculate_movie_average_rating,
@@ -63,10 +64,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             return self._cache_and_serialize_tmdb_list(movies_data)
         except (TMDbError, requests.RequestException) as exc:
             logger.error("Error fetching trending movies: %s", exc)
-            return Response(
-                {'error': 'Failed to fetch trending movies'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+            raise ServiceUnavailable("Failed to fetch trending movies.")
 
     @action(detail=False, methods=['get'])
     def discover(self, request) -> Response:
@@ -76,10 +74,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             try:
                 genre_ids = [int(x.strip()) for x in genre_ids.split(',')]
             except ValueError:
-                return Response(
-                    {'error': 'Invalid genre IDs format'},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+                raise ValidationError({'genres': 'Invalid genre IDs format.'})
         else:
             genre_ids = None
 
@@ -88,10 +83,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             return self._cache_and_serialize_tmdb_list(movies_data)
         except (TMDbError, requests.RequestException) as exc:
             logger.error("Error discovering movies: %s", exc)
-            return Response(
-                {'error': 'Failed to discover movies'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+            raise ServiceUnavailable("Failed to discover movies.")
 
 
 class RatingViewSet(viewsets.ModelViewSet):
