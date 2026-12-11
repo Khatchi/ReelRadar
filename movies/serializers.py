@@ -51,7 +51,9 @@ class RatingSerializer(serializers.ModelSerializer):
             with transaction.atomic():
                 return Rating.objects.create(user=user, movie=movie, **validated_data)
         except IntegrityError:
-            raise serializers.ValidationError({'tmdb_id': 'You have already rated this movie.'})
+            raise serializers.ValidationError(
+                {'tmdb_id': 'You have already rated this movie.'}
+            ) from None
 
     def update(self, instance: Rating, validated_data: dict[str, Any]) -> Rating:
         validated_data.pop('movie_id', None)
@@ -83,4 +85,4 @@ class WatchlistSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'tmdb_id': 'This movie is already in your watchlist.'}
-            )
+            ) from None

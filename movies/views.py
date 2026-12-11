@@ -10,6 +10,11 @@ from rest_framework.response import Response
 from movies.filters import MovieFilter, RatingFilter, WatchlistFilter
 from movies.models import Movie, Rating, Watchlist
 from movies.permissions import IsOwnerOrAdmin, MovieAccessPermission
+from movies.schema import (
+    movie_viewset_schema,
+    rating_viewset_schema,
+    watchlist_viewset_schema,
+)
 from movies.serializers import MovieSerializer, RatingSerializer, WatchlistSerializer
 from movies.services import (
     ServiceUnavailable,
@@ -24,6 +29,7 @@ from recommendations.services import invalidate_user_recommendations
 logger = logging.getLogger(__name__)
 
 
+@movie_viewset_schema
 class MovieViewSet(viewsets.ReadOnlyModelViewSet):
     """Read-only ViewSet for movies cached locally and fetched from TMDb."""
 
@@ -42,7 +48,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             tmdb_id = int(raw_tmdb_id)
         except (ValueError, TypeError):
             logger.warning("Invalid TMDb ID format: %s", raw_tmdb_id)
-            raise NotFound("Invalid TMDb ID format.")
+            raise NotFound("Invalid TMDb ID format.") from None
         return get_or_fetch_movie(tmdb_id)
 
     def _cache_and_serialize_tmdb_list(self, movies_data: list[dict]) -> Response:
@@ -65,7 +71,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             return self._cache_and_serialize_tmdb_list(movies_data)
         except (TMDbError, requests.RequestException) as exc:
             logger.error("Error fetching trending movies: %s", exc)
-            raise ServiceUnavailable("Failed to fetch trending movies.")
+            raise ServiceUnavailable("Failed to fetch trending movies.") from None
 
     @action(detail=False, methods=['get'])
     def discover(self, request) -> Response:
@@ -75,7 +81,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             try:
                 genre_ids = [int(x.strip()) for x in genre_ids.split(',')]
             except ValueError:
-                raise ValidationError({'genres': 'Invalid genre IDs format.'})
+                raise ValidationError({'genres': 'Invalid genre IDs format.'}) from None
         else:
             genre_ids = None
 
@@ -84,12 +90,14 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             return self._cache_and_serialize_tmdb_list(movies_data)
         except (TMDbError, requests.RequestException) as exc:
             logger.error("Error discovering movies: %s", exc)
-            raise ServiceUnavailable("Failed to discover movies.")
+            raise ServiceUnavailable("Failed to discover movies.") from None
 
 
+@rating_viewset_schema
 class RatingViewSet(viewsets.ModelViewSet):
     """ViewSet for managing the authenticated user's movie ratings."""
 
+    queryset = Rating.objects.none()
     serializer_class = RatingSerializer
     permission_classes = [IsOwnerOrAdmin]
     filterset_class = RatingFilter
@@ -97,6 +105,8 @@ class RatingViewSet(viewsets.ModelViewSet):
     ordering = ['-timestamp']
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Rating.objects.none()
         qs = Rating.objects.select_related('movie', 'user')
         if self.request.user.is_staff:
             return qs.all()
@@ -123,9 +133,11 @@ class RatingViewSet(viewsets.ModelViewSet):
         invalidate_user_recommendations(user_id)
 
 
+@watchlist_viewset_schema
 class WatchlistViewSet(viewsets.ModelViewSet):
     """ViewSet for managing the authenticated user's watchlist."""
 
+    queryset = Watchlist.objects.none()
     serializer_class = WatchlistSerializer
     permission_classes = [IsOwnerOrAdmin]
     filterset_class = WatchlistFilter
@@ -133,6 +145,8 @@ class WatchlistViewSet(viewsets.ModelViewSet):
     ordering = ['-added_at']
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Watchlist.objects.none()
         qs = Watchlist.objects.select_related('movie', 'user')
         if self.request.user.is_staff:
             return qs.all()

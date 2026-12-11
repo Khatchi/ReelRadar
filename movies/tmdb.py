@@ -1,11 +1,15 @@
+import logging
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 from django.conf import settings
 from django.core.cache import cache
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+logger = logging.getLogger(__name__)
 
 
 class TMDbError(Exception):
@@ -64,6 +68,7 @@ class TMDbAPI:
 
     @classmethod
     def _get(cls, url: str, params: dict[str, Any]) -> dict[str, Any]:
+        endpoint = urlparse(url).path
         try:
             response = cls._get_session().get(
                 url,
@@ -71,15 +76,28 @@ class TMDbAPI:
                 timeout=cls.REQUEST_TIMEOUT,
             )
             if response.status_code == 404:
-                raise TMDbNotFoundError("Resource not found on TMDb.")
+                raise TMDbNotFoundError(f"Resource not found on TMDb ({endpoint}).")
             response.raise_for_status()
             data = response.json()
         except TMDbNotFoundError:
             raise
-        except (requests.RequestException, ValueError) as exc:
-            raise TMDbError("Failed to fetch data from TMDb.") from exc
+        except requests.HTTPError as exc:
+            status_code = exc.response.status_code if exc.response is not None else "unknown"
+            logger.error("TMDb HTTP error endpoint=%s status=%s", endpoint, status_code)
+            raise TMDbError(f"TMDb request failed ({endpoint}, status={status_code}).") from None
+        except requests.RequestException as exc:
+            logger.error(
+                "TMDb request error endpoint=%s error_type=%s",
+                endpoint,
+                type(exc).__name__,
+            )
+            raise TMDbError(f"TMDb request failed ({endpoint}, {type(exc).__name__}).") from None
+        except ValueError:
+            logger.error("TMDb invalid JSON response endpoint=%s", endpoint)
+            raise TMDbError(f"Invalid JSON response from TMDb ({endpoint}).") from None
 
         if not isinstance(data, dict):
+            logger.error("TMDb unexpected payload type endpoint=%s", endpoint)
             raise TMDbError("Unexpected response format from TMDb.")
         return data
 

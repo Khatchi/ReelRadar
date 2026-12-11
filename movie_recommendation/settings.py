@@ -49,7 +49,7 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',
     'django_filters',
-    'drf_yasg',
+    'drf_spectacular',
     'accounts',
     'movies',
     'recommendations',
@@ -82,6 +82,7 @@ REST_FRAMEWORK = {
         'rest_framework.filters.OrderingFilter',
     ],
     'EXCEPTION_HANDLER': 'movie_recommendation.exceptions.custom_exception_handler',
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
 }
 
 # Middleware
@@ -188,25 +189,85 @@ SIMPLE_JWT = {
 }
 
 
-# Swagger settings
-
-SWAGGER_SETTINGS = {
-    'USE_SESSION_AUTH': False,
-    'SECURITY_DEFINITIONS': {
-        'Bearer': {
-            'type': 'apiKey',
-            'name': 'Authorization',
-            'in': 'header'
-        }
-    },
-}
-
-REDOC_SETTINGS = {
-    'LAZY_RENDERING': False,
+# OpenAPI / drf-spectacular settings
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'ReelRadar API',
+    'VERSION': '1.0.0',
+    'DESCRIPTION': (
+        'Movie catalogue, ratings, watchlist, and personalized recommendation API '
+        'powered by TMDb.\n\n'
+        '**Authentication (JWT)**: Obtain an access/refresh token pair at `POST /api/v1/token/` '
+        'using email and password, then pass `Authorization: Bearer <access_token>`. '
+        'Refresh tokens rotate and blacklist on `POST /api/v1/token/refresh/` and can be revoked '
+        'via `POST /api/v1/auth/logout/`.\n\n'
+        '**Access Policy**: Anonymous users can browse movies (`list`, `retrieve`, `trending`, '
+        '`discover`), view popularity-based recommendations, register, and check `/health/`. '
+        'Authenticated users manage their own profile, ratings, watchlist, and personalized '
+        'recommendations. Staff users can administer all accounts and view all '
+        'ratings/watchlists.\n\n'
+        '**Error Format**: All error responses use a single JSON envelope: '
+        '`{"error": {"code": "<error_code>", "message": "<summary>", "details": <object|null>}}`.'
+    ),
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
+    'SECURITY': [{'jwtAuth': []}],
 }
 
 # TMDB API settings
 TMDB_API_KEY = env('TMDB_API_KEY')
+
+# Structured console logging (never log passwords, tokens, API keys, or request bodies)
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'structured': {
+            'format': '%(asctime)s level=%(levelname)s logger=%(name)s message="%(message)s"',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'structured',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': 'INFO',
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'django.request': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'movie_recommendation': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'accounts': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'movies': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'recommendations': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}
 
 # Cache configuration
 # Note: LocMemCache is per-process memory. Under multiple Gunicorn workers,

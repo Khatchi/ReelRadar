@@ -485,3 +485,17 @@ class TMDbRetryTests(SimpleTestCase):
                 TMDbAPI.get_movie_details(999999)
 
         self.assertEqual(mock_make_request.call_count, 1)
+
+
+    @override_settings(TMDB_API_KEY="SUPER_SECRET_TMDB_KEY_999")
+    @patch("requests.Session.get")
+    def test_tmdb_error_and_logs_never_expose_api_key(self, mock_get) -> None:
+        mock_get.side_effect = requests.ConnectionError(
+            "HTTPSConnectionPool: /3/movie/550?api_key=SUPER_SECRET_TMDB_KEY_999"
+        )
+        with self.assertLogs("movies.tmdb", level="ERROR") as captured:
+            with self.assertRaises(TMDbError) as ctx:
+                TMDbAPI.get_movie_details(550)
+
+        self.assertNotIn("SUPER_SECRET_TMDB_KEY_999", str(ctx.exception))
+        self.assertNotIn("SUPER_SECRET_TMDB_KEY_999", "\n".join(captured.output))

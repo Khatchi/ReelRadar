@@ -96,10 +96,10 @@ def get_or_fetch_movie(tmdb_id: int) -> Movie:
         tmdb_data = TMDbAPI.get_movie_details(tmdb_id)
     except TMDbNotFoundError:
         logger.info("Movie %s not found on TMDb", tmdb_id)
-        raise NotFound("Movie not found.")
+        raise NotFound("Movie not found.") from None
     except (TMDbError, requests.RequestException) as exc:
         logger.error("TMDb API error for movie %s: %s", tmdb_id, exc)
-        raise ServiceUnavailable("Failed to fetch movie data from TMDb.")
+        raise ServiceUnavailable("Failed to fetch movie data from TMDb.") from None
 
     if not isinstance(tmdb_data, dict) or not tmdb_data.get('title'):
         logger.error("Unexpected TMDb payload for movie %s", tmdb_id)

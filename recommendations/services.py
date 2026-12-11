@@ -205,7 +205,7 @@ def _popularity_fallback(
         trending = TMDbAPI.get_trending_movies('day')
     except (TMDbError, requests.RequestException) as exc:
         logger.error("Failed to fetch trending fallback recommendations: %s", exc)
-        raise ServiceUnavailable("Recommendation service is temporarily unavailable.")
+        raise ServiceUnavailable("Recommendation service is temporarily unavailable.") from None
 
     resolved_genres = genre_map or {}
     items: list[dict[str, Any]] = []

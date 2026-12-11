@@ -1,6 +1,8 @@
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
+from accounts.schema import token_obtain_schema, token_refresh_schema
+
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """Custom serializer for token pair authentication."""
@@ -17,6 +19,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         return data
 
 
+@token_obtain_schema
 class CustomTokenObtainPairView(TokenObtainPairView):
     """Custom view for token pair authentication with auth throttling."""
 
@@ -24,6 +27,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     throttle_scope = 'auth'
 
 
+@token_refresh_schema
 class CustomTokenRefreshView(TokenRefreshView):
     """Token refresh view with auth throttling."""
 

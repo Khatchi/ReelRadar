@@ -37,8 +37,12 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
     """
     response = drf_exception_handler(exc, context)
 
+    request = context.get("request")
+    path = getattr(request, "path", "-")
+    method = getattr(request, "method", "-")
+
     if response is None:
-        logger.exception("Unhandled exception in API view", exc_info=exc)
+        logger.exception("Unhandled exception method=%s path=%s", method, path, exc_info=exc)
         return Response(
             {
                 "error": {
@@ -51,6 +55,14 @@ def custom_exception_handler(exc: Exception, context: dict[str, Any]) -> Respons
         )
 
     code = _extract_error_code(exc, response.status_code)
+    log_fn = logger.error if response.status_code >= 500 else logger.warning
+    log_fn(
+        "API error method=%s path=%s status=%s code=%s",
+        method,
+        path,
+        response.status_code,
+        code,
+    )
     data = response.data
 
     if isinstance(exc, ValidationError):

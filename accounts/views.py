@@ -7,6 +7,13 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, Ou
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User
+from accounts.schema import (
+    current_user_schema,
+    logout_schema,
+    password_change_schema,
+    register_schema,
+    user_viewset_schema,
+)
 from accounts.serializers import (
     CurrentUserSerializer,
     LogoutSerializer,
@@ -16,6 +23,7 @@ from accounts.serializers import (
 )
 
 
+@user_viewset_schema
 class UserViewSet(viewsets.ModelViewSet):
     """
     ViewSet for viewing and editing users.
@@ -50,6 +58,7 @@ class UserViewSet(viewsets.ModelViewSet):
         instance.delete()
 
 
+@register_schema
 class RegisterView(generics.CreateAPIView):
     """Public registration endpoint."""
 
@@ -58,6 +67,7 @@ class RegisterView(generics.CreateAPIView):
     throttle_scope = 'auth'
 
 
+@logout_schema
 class LogoutView(APIView):
     """Blacklist the supplied refresh token to log out a session."""
 
@@ -70,10 +80,11 @@ class LogoutView(APIView):
             token = RefreshToken(serializer.validated_data['refresh'])
             token.blacklist()
         except TokenError:
-            raise ValidationError({'refresh': ['Invalid or expired refresh token.']})
+            raise ValidationError({'refresh': ['Invalid or expired refresh token.']}) from None
         return Response(status=status.HTTP_205_RESET_CONTENT)
 
 
+@current_user_schema
 class CurrentUserView(generics.RetrieveUpdateAPIView):
     """Retrieve or partially update the authenticated user's profile."""
 
@@ -85,6 +96,7 @@ class CurrentUserView(generics.RetrieveUpdateAPIView):
         return self.request.user
 
 
+@password_change_schema
 class PasswordChangeView(APIView):
     """Change the authenticated user's password and revoke all outstanding refresh tokens."""
 

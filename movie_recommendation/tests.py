@@ -147,3 +147,94 @@ class VersioningAndErrorFormatTests(BaseAPITestCase):
         self.assertIsNone(err["details"])
         self.assertNotIn("db password leak", str(resp.data))
         mock_log.assert_called_once()
+
+
+class HealthAndDocsTests(BaseAPITestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.user = create_user(email="docsuser@example.com", username="docsuser")
+        self.staff = create_user(
+            email="docsstaff@example.com",
+            username="docsstaff",
+            is_staff=True,
+        )
+
+    def test_health_returns_200_when_database_is_reachable(self) -> None:
+        response = self.client.get(reverse("health-check"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"status": "ok", "database": "ok"})
+
+    @patch("movie_recommendation.health.connection.cursor")
+    def test_health_returns_503_when_database_is_unavailable(self, mock_cursor) -> None:
+        from django.db import OperationalError
+
+        mock_cursor.side_effect = OperationalError("postgres host=10.0.0.5 password=secret")
+
+        response = self.client.get(reverse("health-check"))
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.data, {"status": "error", "database": "unavailable"})
+        self.assertNotIn("password=secret", str(response.data))
+
+    def test_docs_access_policy_under_debug_true_and_false(self) -> None:
+        from django.test import override_settings
+
+        doc_urls = [
+            reverse("schema"),
+            reverse("schema-swagger-ui"),
+            reverse("schema-redoc"),
+        ]
+
+        with override_settings(DEBUG=True):
+            for url in doc_urls:
+                self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
+
+        with override_settings(DEBUG=False):
+            for url in doc_urls:
+                self.assertEqual(
+                    self.client.get(url).status_code,
+                    status.HTTP_401_UNAUTHORIZED,
+                )
+
+            self.authenticate(self.user)
+            for url in doc_urls:
+                self.assertEqual(
+                    self.client.get(url).status_code,
+                    status.HTTP_403_FORBIDDEN,
+                )
+
+            self.authenticate(self.staff)
+            for url in doc_urls:
+                self.assertEqual(self.client.get(url).status_code, status.HTTP_200_OK)
+
+    def test_openapi_schema_has_valid_summaries_tags_and_bearer_security(self) -> None:
+        from drf_spectacular.generators import SchemaGenerator
+
+        schema = SchemaGenerator().get_schema(request=None, public=True)
+        self.assertIsNotNone(schema)
+        self.assertIn("paths", schema)
+        self.assertTrue(len(schema["paths"]) > 0)
+
+        security_schemes = schema.get("components", {}).get("securitySchemes", {})
+        bearer_schemes = [
+            scheme
+            for scheme in security_schemes.values()
+            if scheme.get("type") == "http" and scheme.get("scheme") == "bearer"
+        ]
+        self.assertTrue(bearer_schemes, "Expected a Bearer JWT security scheme in OpenAPI schema")
+
+        http_methods = {"get", "post", "put", "patch", "delete"}
+        for path_str, path_item in schema["paths"].items():
+            for method, operation in path_item.items():
+                if method not in http_methods:
+                    continue
+                summary = operation.get("summary", "")
+                self.assertTrue(
+                    0 < len(summary) < 60,
+                    f"{method.upper()} {path_str} invalid summary ({len(summary)}): {summary!r}",
+                )
+                tags = operation.get("tags", [])
+                self.assertTrue(
+                    len(tags) >= 1,
+                    f"{method.upper()} {path_str} missing tags",
+                )

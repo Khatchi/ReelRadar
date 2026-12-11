@@ -4,25 +4,19 @@ URL configuration for movie_recommendation project.
 
 from django.contrib import admin
 from django.urls import include, path
-from drf_yasg import openapi
-from drf_yasg.views import get_schema_view
-from rest_framework import permissions
+from drf_spectacular.views import (
+    SpectacularAPIView,
+    SpectacularRedocView,
+    SpectacularSwaggerView,
+)
 from rest_framework.routers import DefaultRouter
 
 from accounts.auth import CustomTokenObtainPairView, CustomTokenRefreshView
 from accounts.views import UserViewSet
+from movie_recommendation.health import HealthCheckView
+from movie_recommendation.schema import DocsAccessPermission
 from movies.views import MovieViewSet, RatingViewSet, WatchlistViewSet
 from recommendations.views import RecommendationViewSet
-
-schema_view = get_schema_view(
-    openapi.Info(
-        title="Movie Recommendation API",
-        default_version='v1',
-        description="API for movie recommendations with TMDb integration",
-    ),
-    public=True,
-    permission_classes=(permissions.AllowAny,),
-)
 
 v1_router = DefaultRouter()
 v1_router.register(r'users', UserViewSet, basename='user')
@@ -40,11 +34,31 @@ v1_urlpatterns = [
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('health/', HealthCheckView.as_view(), name='health-check'),
     path('api/v1/', include((v1_urlpatterns, 'v1'))),
 
-    # Swagger and ReDoc documentation
-    path('swagger/', schema_view.with_ui('swagger', cache_timeout=0), name='schema-swagger-ui'),
-    path('api/docs/', schema_view.with_ui('redoc', cache_timeout=0), name='schema-redoc'),
+    # OpenAPI 3 schema and interactive docs (public when DEBUG=True, staff-only when DEBUG=False)
+    path(
+        'api/schema/',
+        SpectacularAPIView.as_view(permission_classes=[DocsAccessPermission]),
+        name='schema',
+    ),
+    path(
+        'swagger/',
+        SpectacularSwaggerView.as_view(
+            url_name='schema',
+            permission_classes=[DocsAccessPermission],
+        ),
+        name='schema-swagger-ui',
+    ),
+    path(
+        'redoc/',
+        SpectacularRedocView.as_view(
+            url_name='schema',
+            permission_classes=[DocsAccessPermission],
+        ),
+        name='schema-redoc',
+    ),
 
     # Browsable API session login
     path('api-auth/', include('rest_framework.urls')),
