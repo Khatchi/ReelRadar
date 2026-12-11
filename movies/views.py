@@ -6,69 +6,16 @@ from django.db.models import Avg
 from django.utils import timezone
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
-from movies.models import Movie, Rating, Recommendation, User, Watchlist
-from movies.permissions import IsAuthenticatedOrReadOnlyForMovies, MovieAccessPermission
-from movies.serializers import (
-    MovieSerializer,
-    RatingSerializer,
-    RecommendationSerializer,
-    UserSerializer,
-    WatchlistSerializer,
-)
+from movies.models import Movie, Rating, Watchlist
+from movies.permissions import MovieAccessPermission
+from movies.serializers import MovieSerializer, RatingSerializer, WatchlistSerializer
 from movies.tmdb import TMDbAPI
-
-
-class UserViewSet(viewsets.ModelViewSet):
-    """
-    ViewSet for viewing and editing users.
-    - Regular users can retrieve and update their own profile.
-    - Staff users can list, create, update, and delete any user.
-    """
-
-    serializer_class = UserSerializer
-    permission_classes = [permissions.IsAuthenticated]
-    queryset = User.objects.all()
-
-
-    def get_queryset(self):
-        """
-        Restrict regular users to their own profile; admins can see all users.
-        """
-        if self.request.user.is_staff:
-            return User.objects.all()
-        return User.objects.filter(user_id=self.request.user.user_id)
-
-    def perform_create(self, serializer):
-        """
-        Ensure only admins can create users.
-        """
-        if not self.request.user.is_staff:
-            raise PermissionDenied("Only admins can create users.")
-        serializer.save()
-
-    def perform_update(self, serializer):
-        """
-        Allow users to update their own profile; admins can update any user.
-        """
-        if not self.request.user.is_staff and \
-            str(self.request.user.user_id) != str(self.kwargs.get('pk')):
-            raise PermissionDenied("You can only update your own profile.")
-        serializer.save()
-
-    def perform_destroy(self, instance):
-        """
-        Ensure only admins can delete users.
-        """
-        if not self.request.user.is_staff:
-            raise PermissionDenied("Only admins can delete users.")
-        instance.delete()
-
 
 # Set up logging
 logger = logging.getLogger(__name__)
+
 
 class MovieViewSet(viewsets.ReadOnlyModelViewSet):
     """
@@ -84,7 +31,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [
         permissions.IsAuthenticated,
         MovieAccessPermission,
-        ]
+    ]
 
     def get_object(self):
         """
@@ -104,7 +51,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             cache_threshold = timezone.now() - timedelta(hours=24)
             movie = Movie.objects.filter(
                 tmdb_id=tmdb_id,
-                cached_at__gte=cache_threshold
+                cached_at__gte=cache_threshold,
             ).first()
 
             if not movie:
@@ -125,7 +72,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                         'poster_path': tmdb_data.get('poster_path', ''),
                         'genres': [g['name'] for g in tmdb_data.get('genres', [])],
                         'popularity': tmdb_data.get('popularity', 0.0),
-                    }
+                    },
                 )
                 logger.info(f"{'Created' if created else 'Updated'} movie: {movie.title}")
 
@@ -168,7 +115,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                         'overview': movie_data.get('overview', ''),
                         'poster_path': movie_data.get('poster_path', ''),
                         'popularity': movie_data.get('popularity', 0.0),
-                    }
+                    },
                 )
                 movies.append(movie)
 
@@ -179,7 +126,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             logger.error(f"Error fetching trending movies: {str(e)}")
             return Response(
                 {'error': 'Failed to fetch trending movies'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
     @action(detail=False, methods=['get'])
@@ -193,7 +140,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                 except ValueError:
                     return Response(
                         {'error': 'Invalid genre IDs format'},
-                        status=status.HTTP_400_BAD_REQUEST
+                        status=status.HTTP_400_BAD_REQUEST,
                     )
             else:
                 genre_ids = None
@@ -211,7 +158,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                         'overview': movie_data.get('overview', ''),
                         'poster_path': movie_data.get('poster_path', ''),
                         'popularity': movie_data.get('popularity', 0.0),
-                    }
+                    },
                 )
                 movies.append(movie)
 
@@ -222,13 +169,12 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             logger.error(f"Error discovering movies: {str(e)}")
             return Response(
                 {'error': 'Failed to discover movies'},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
     def destroy(self, request, *args, **kwargs):
         """Allow deletion of cached movies."""
         return super().destroy(request, *args, **kwargs)
-
 
 
 class RatingViewSet(viewsets.ModelViewSet):
@@ -242,7 +188,6 @@ class RatingViewSet(viewsets.ModelViewSet):
     serializer_class = RatingSerializer
 
     permission_classes = [permissions.IsAuthenticated]
-
 
     def perform_create(self, serializer):
         """Override to set the user automatically when creating a rating."""
@@ -270,30 +215,3 @@ class WatchlistViewSet(viewsets.ModelViewSet):
         Save the user as the owner of the watchlist item.
         """
         serializer.save(user=self.request.user)
-
-
-
-class RecommendationViewSet(viewsets.ViewSet):
-    """ViewSet for retrieving movie recommendations.
-    - Fetches trending movies from TMDb and caches them in the database for 24 hours.
-    """
-
-    permission_classes = [IsAuthenticatedOrReadOnlyForMovies]
-
-    def list(self, request):
-        # Check cache
-        cache_threshold = timezone.now() - timedelta(hours=24)
-        recommend = Recommendation.objects.filter(cached_at__gte=cache_threshold)
-        if not recommend.exists():
-            # Fetch from TMDb
-            tmdb_data = TMDbAPI.get_trending_movies()
-            Recommendation.objects.all().delete()
-            for movie in tmdb_data:
-                Recommendation.objects.create(
-                    tmdb_id=movie['id'],
-                    title=movie['title'],
-                    popularity=movie.get('popularity', 0.0)
-                )
-            recommend = Recommendation.objects.all()
-        serializer = RecommendationSerializer(recommend, many=True)
-        return Response(serializer.data)

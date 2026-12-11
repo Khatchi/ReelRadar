@@ -48,7 +48,9 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
     'drf_yasg',
+    'accounts',
     'movies',
+    'recommendations',
 ]
 
 
@@ -153,7 +155,7 @@ STATIC_URL = 'static/'
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-AUTH_USER_MODEL = 'movies.User'
+AUTH_USER_MODEL = 'accounts.User'
 
 # Simple JWT settings
 SIMPLE_JWT = {
