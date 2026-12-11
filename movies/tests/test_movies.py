@@ -1,4 +1,3 @@
-import unittest
 from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
@@ -6,6 +5,7 @@ import requests
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
+from rest_framework.exceptions import NotFound
 
 from movie_recommendation.testing import (
     BaseAPITestCase,
@@ -15,6 +15,7 @@ from movie_recommendation.testing import (
     create_user,
 )
 from movies.models import Movie
+from movies.services import ServiceUnavailable, get_or_fetch_movie
 from movies.tmdb import TMDbAPI, TMDbError, TMDbNotFoundError
 
 
@@ -55,6 +56,44 @@ class TMDbAPITests(BaseAPITestCase):
             TMDbAPI.get_trending_movies()
 
 
+class MovieServiceTests(BaseAPITestCase):
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    def test_get_or_fetch_movie_returns_cached_without_calling_tmdb(
+        self, mock_details
+    ) -> None:
+        existing = create_movie(tmdb_id=550, title="Fight Club")
+
+        movie = get_or_fetch_movie(550)
+
+        self.assertEqual(movie.pk, existing.pk)
+        mock_details.assert_not_called()
+
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    def test_get_or_fetch_movie_404_raises_not_found(self, mock_details) -> None:
+        mock_details.side_effect = TMDbNotFoundError("missing")
+
+        with self.assertRaises(NotFound):
+            get_or_fetch_movie(999999)
+
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    def test_get_or_fetch_movie_tmdb_error_raises_service_unavailable(
+        self, mock_details
+    ) -> None:
+        mock_details.side_effect = TMDbError("upstream timeout")
+
+        with self.assertRaises(ServiceUnavailable):
+            get_or_fetch_movie(550)
+
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    def test_get_or_fetch_movie_unexpected_payload_raises_service_unavailable(
+        self, mock_details
+    ) -> None:
+        mock_details.return_value = {"unexpected": "shape"}
+
+        with self.assertRaises(ServiceUnavailable):
+            get_or_fetch_movie(550)
+
+
 class MovieViewSetTests(BaseAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -64,15 +103,48 @@ class MovieViewSetTests(BaseAPITestCase):
         with self.assertRaises(AssertionError):
             TMDbAPI.get_movie_details(550)
 
-    def test_anonymous_blocked_on_movies_endpoints_currently(self) -> None:
-        for name, kwargs in [
-            ("movie-list", {}),
-            ("movie-trending", {}),
-            ("movie-discover", {}),
-            ("movie-detail", {"tmdb_id": 550}),
-        ]:
-            response = self.client.get(reverse(name, kwargs=kwargs))
-            self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    @patch("movies.views.TMDbAPI.discover_movies")
+    @patch("movies.views.TMDbAPI.get_trending_movies")
+    def test_anonymous_can_read_all_movie_endpoints(
+        self, mock_trending, mock_discover, mock_details
+    ) -> None:
+        create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
+        mock_trending.return_value = [
+            build_tmdb_movie_list_item(tmdb_id=10, title="Trending One"),
+        ]
+        mock_discover.return_value = [
+            build_tmdb_movie_list_item(tmdb_id=20, title="Discover One"),
+        ]
+
+        self.assertEqual(
+            self.client.get(reverse("movie-list")).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(reverse("movie-detail", kwargs={"tmdb_id": 550})).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(reverse("movie-trending")).status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertEqual(
+            self.client.get(reverse("movie-discover")).status_code,
+            status.HTTP_200_OK,
+        )
+        mock_details.assert_not_called()
+
+    def test_delete_movie_is_not_allowed(self) -> None:
+        create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
+        self.authenticate(self.user)
+
+        response = self.client.delete(reverse("movie-detail", kwargs={"tmdb_id": 550}))
+
+        self.assertIn(
+            response.status_code,
+            [status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED],
+        )
 
     def test_list_movies_authenticated_returns_cached_movies(self) -> None:
         create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
@@ -84,7 +156,7 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 2)
 
-    @patch("movies.views.TMDbAPI.get_movie_details")
+    @patch("movies.services.TMDbAPI.get_movie_details")
     def test_retrieve_movie_cache_hit_under_24h_skips_tmdb(self, mock_details) -> None:
         create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
         self.authenticate(self.user)
@@ -95,7 +167,7 @@ class MovieViewSetTests(BaseAPITestCase):
         mock_details.assert_not_called()
         self.assertEqual(response.data["title"], "Fight Club")
 
-    @patch("movies.views.TMDbAPI.get_movie_details")
+    @patch("movies.services.TMDbAPI.get_movie_details")
     def test_retrieve_movie_cache_miss_fetches_from_tmdb_and_caches(
         self, mock_details
     ) -> None:
@@ -111,7 +183,7 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(response.data["title"], "The Matrix")
         self.assertTrue(Movie.objects.filter(tmdb_id=603).exists())
 
-    @patch("movies.views.TMDbAPI.get_movie_details")
+    @patch("movies.services.TMDbAPI.get_movie_details")
     def test_retrieve_movie_expired_cache_over_24h_refetches_from_tmdb(
         self, mock_details
     ) -> None:
@@ -176,7 +248,7 @@ class MovieViewSetTests(BaseAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    @patch("movies.views.TMDbAPI.get_movie_details")
+    @patch("movies.services.TMDbAPI.get_movie_details")
     def test_retrieve_nonexistent_tmdb_movie_returns_404(self, mock_details) -> None:
         mock_details.side_effect = TMDbNotFoundError("not found")
         self.authenticate(self.user)
@@ -185,7 +257,7 @@ class MovieViewSetTests(BaseAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    @patch("movies.views.TMDbAPI.get_movie_details")
+    @patch("movies.services.TMDbAPI.get_movie_details")
     def test_retrieve_movie_tmdb_error_returns_non_500(self, mock_details) -> None:
         mock_details.side_effect = requests.RequestException("secret internal traceback")
         self.authenticate(self.user)
@@ -218,11 +290,8 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(movie.poster_path, "")
         self.assertEqual(movie.overview, "")
 
-    @unittest.expectedFailure
     @patch("movies.views.TMDbAPI.get_trending_movies")
     def test_anonymous_can_browse_trending_and_discover(self, mock_trending) -> None:
-        # Finding H5 (fixed in Stage 5): permissions.IsAuthenticated on MovieViewSet
-        # blocks anonymous users with 401 before MovieAccessPermission can allow GET.
         mock_trending.return_value = [
             build_tmdb_movie_list_item(tmdb_id=10, title="Trending One"),
         ]

@@ -1,36 +1,27 @@
-from rest_framework.permissions import BasePermission
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 
 class IsAuthenticatedOrReadOnlyForMovies(BasePermission):
-    """
-    Allow authenticated users full access, anonymous users read-only.
-    Perfect for movie browsing where you want logged-in users to have more features.
-    """
+    """Allow anonymous read-only access; require authentication for writes."""
 
-    def has_permission(self, request, view):
-        # Read permissions for any request (GET, HEAD, OPTIONS)
-        if request.method in ['GET', 'HEAD', 'OPTIONS']:
+    def has_permission(self, request, view) -> bool:
+        if request.method in SAFE_METHODS:
             return True
-
-        # Write permissions only for authenticated users
-        return request.user and request.user.is_authenticated
+        return bool(request.user and request.user.is_authenticated)
 
 
 class MovieAccessPermission(BasePermission):
-    """
-    Custom permission for movie access with different levels:
-    - Anonymous: Can view trending and discover movies only
-    - Authenticated: Full access to all movie endpoints
-    """
+    """Allow anonymous and authenticated users read-only access to movie endpoints."""
 
-    def has_permission(self, request, view):
-        # Always allow GET requests
-        if request.method != 'GET':
-            return False
+    def has_permission(self, request, view) -> bool:
+        return request.method in SAFE_METHODS
 
-        # For anonymous users, only allow trending and discover
-        if not request.user.is_authenticated:
-            return view.action in ['trending', 'discover', 'list']
 
-        # Authenticated users get full access
-        return True
+class IsOwnerOrAdmin(BasePermission):
+    """Allow authenticated users to access only their own objects; staff may access all."""
+
+    def has_permission(self, request, view) -> bool:
+        return bool(request.user and request.user.is_authenticated)
+
+    def has_object_permission(self, request, view, obj) -> bool:
+        return bool(request.user.is_staff or obj.user_id == request.user.user_id)

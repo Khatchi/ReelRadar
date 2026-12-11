@@ -75,12 +75,33 @@ def create_movie(
     )
 
 
-def create_rating(user: User, *, tmdb_id: int = 550, rating: float = 8.0) -> Rating:
-    return Rating.objects.create(user=user, tmdb_id=tmdb_id, rating=rating)
+def create_rating(
+    user: User,
+    *,
+    movie: Movie | None = None,
+    tmdb_id: int = 550,
+    rating: float = 8.0,
+) -> Rating:
+    if movie is None:
+        movie, _ = Movie.objects.get_or_create(
+            tmdb_id=tmdb_id,
+            defaults={"title": f"Movie {tmdb_id}", "release_year": 2000},
+        )
+    return Rating.objects.create(user=user, movie=movie, rating=rating)
 
 
-def create_watchlist_entry(user: User, *, tmdb_id: int = 550) -> Watchlist:
-    return Watchlist.objects.create(user=user, tmdb_id=tmdb_id)
+def create_watchlist_entry(
+    user: User,
+    *,
+    movie: Movie | None = None,
+    tmdb_id: int = 550,
+) -> Watchlist:
+    if movie is None:
+        movie, _ = Movie.objects.get_or_create(
+            tmdb_id=tmdb_id,
+            defaults={"title": f"Movie {tmdb_id}", "release_year": 2000},
+        )
+    return Watchlist.objects.create(user=user, movie=movie)
 
 
 def create_recommendation(

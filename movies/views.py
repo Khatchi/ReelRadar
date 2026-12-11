@@ -1,105 +1,40 @@
 import logging
-from datetime import timedelta
 
 import requests
 from django.db.models import Avg
-from django.utils import timezone
-from rest_framework import permissions, status, viewsets
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
 from movies.models import Movie, Rating, Watchlist
-from movies.permissions import MovieAccessPermission
+from movies.permissions import IsOwnerOrAdmin, MovieAccessPermission
 from movies.serializers import MovieSerializer, RatingSerializer, WatchlistSerializer
-from movies.tmdb import TMDbAPI, TMDbError, TMDbNotFoundError
+from movies.services import extract_release_year, get_or_fetch_movie
+from movies.tmdb import TMDbAPI, TMDbError
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
 
-class ServiceUnavailable(APIException):
-    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    default_detail = "Movie service is temporarily unavailable."
-    default_code = "service_unavailable"
-
-
 class MovieViewSet(viewsets.ReadOnlyModelViewSet):
-    """
-    A ViewSet for viewing movies fetched from TMDb.
-    - Uses TMDb ID as the lookup field
-    - Automatically caches movie details for 24 hours
-    - Handles all TMDb API interactions transparently
-    """
+    """Read-only ViewSet for movies cached locally and fetched from TMDb."""
 
     queryset = Movie.objects.all()
     serializer_class = MovieSerializer
     lookup_field = 'tmdb_id'
-    permission_classes = [
-        permissions.IsAuthenticated,
-        MovieAccessPermission,
-    ]
+    permission_classes = [MovieAccessPermission]
 
-    def get_object(self):
-        """
-        Retrieve a movie by TMDb ID, fetching from TMDb API if not cached.
-        Overrides default get_object to implement custom caching logic.
-        """
+    def get_object(self) -> Movie:
         raw_tmdb_id = self.kwargs.get('tmdb_id')
-
         try:
             tmdb_id = int(raw_tmdb_id)
         except (ValueError, TypeError):
             logger.warning("Invalid TMDb ID format: %s", raw_tmdb_id)
             raise NotFound("Invalid TMDb ID format.")
-
-        cache_threshold = timezone.now() - timedelta(hours=24)
-        movie = Movie.objects.filter(
-            tmdb_id=tmdb_id,
-            cached_at__gte=cache_threshold,
-        ).first()
-
-        if movie:
-            return movie
-
-        try:
-            tmdb_data = TMDbAPI.get_movie_details(tmdb_id)
-        except TMDbNotFoundError:
-            logger.info("Movie %s not found on TMDb", tmdb_id)
-            raise NotFound("Movie not found.")
-        except (TMDbError, requests.RequestException) as exc:
-            logger.error("TMDb API error for movie %s: %s", tmdb_id, exc)
-            raise ServiceUnavailable("Failed to fetch movie data from TMDb.")
-
-        if not tmdb_data.get('genres'):
-            logger.warning("No genres found for movie %s", tmdb_id)
-            raise NotFound("Movie not found.")
-
-        movie, created = Movie.objects.update_or_create(
-            tmdb_id=tmdb_id,
-            defaults={
-                'title': tmdb_data.get('title') or '',
-                'release_year': self._extract_year(tmdb_data.get('release_date')),
-                'overview': tmdb_data.get('overview') or '',
-                'poster_path': tmdb_data.get('poster_path') or '',
-                'genres': [g['name'] for g in tmdb_data.get('genres', [])],
-                'popularity': tmdb_data.get('popularity') or 0.0,
-            },
-        )
-        logger.info("%s movie: %s", "Created" if created else "Updated", movie.title)
-        return movie
-
-    def _extract_year(self, release_date: str | None) -> int | None:
-        """Helper method to extract year from release date string."""
-        if not release_date:
-            return None
-        try:
-            return int(release_date[:4])
-        except (ValueError, TypeError):
-            return None
+        return get_or_fetch_movie(tmdb_id)
 
     @action(detail=False, methods=['get'])
-    def trending(self, request):
+    def trending(self, request) -> Response:
         """Get trending movies from TMDb."""
         try:
             time_window = request.query_params.get('time_window', 'day')
@@ -108,14 +43,13 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
 
             movies_data = TMDbAPI.get_trending_movies(time_window)
 
-            # Store trending movies in database for caching
             movies = []
-            for movie_data in movies_data[:20]:  # Limit to 20 movies
+            for movie_data in movies_data[:20]:
                 movie, _ = Movie.objects.update_or_create(
                     tmdb_id=movie_data['id'],
                     defaults={
                         'title': movie_data.get('title') or '',
-                        'release_year': self._extract_year(movie_data.get('release_date')),
+                        'release_year': extract_release_year(movie_data.get('release_date')),
                         'overview': movie_data.get('overview') or '',
                         'poster_path': movie_data.get('poster_path') or '',
                         'popularity': movie_data.get('popularity') or 0.0,
@@ -134,7 +68,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             )
 
     @action(detail=False, methods=['get'])
-    def discover(self, request):
+    def discover(self, request) -> Response:
         """Discover movies by genre from TMDb."""
         genre_ids = request.query_params.get('genres')
         if genre_ids:
@@ -151,14 +85,13 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
         try:
             movies_data = TMDbAPI.discover_movies(genre_ids)
 
-            # Store discovered movies in database
             movies = []
-            for movie_data in movies_data[:20]:  # Limit to 20 movies
+            for movie_data in movies_data[:20]:
                 movie, _ = Movie.objects.update_or_create(
                     tmdb_id=movie_data['id'],
                     defaults={
                         'title': movie_data.get('title') or '',
-                        'release_year': self._extract_year(movie_data.get('release_date')),
+                        'release_year': extract_release_year(movie_data.get('release_date')),
                         'overview': movie_data.get('overview') or '',
                         'poster_path': movie_data.get('poster_path') or '',
                         'popularity': movie_data.get('popularity') or 0.0,
@@ -176,46 +109,36 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-    def destroy(self, request, *args, **kwargs):
-        """Allow deletion of cached movies."""
-        return super().destroy(request, *args, **kwargs)
-
 
 class RatingViewSet(viewsets.ModelViewSet):
-    """ViewSet for managing movie ratings.
-    - Requires user authentication.
-    - Updates the cached movie's average_rating on create.
-    """
-
-    queryset = Rating.objects.all()
+    """ViewSet for managing the authenticated user's movie ratings."""
 
     serializer_class = RatingSerializer
+    permission_classes = [IsOwnerOrAdmin]
 
-    permission_classes = [permissions.IsAuthenticated]
+    def get_queryset(self):
+        qs = Rating.objects.select_related('movie', 'user')
+        if self.request.user.is_staff:
+            return qs.all()
+        return qs.filter(user=self.request.user)
 
-    def perform_create(self, serializer):
-        """Override to set the user automatically when creating a rating."""
-        serializer.save(user=self.request.user)
-        # Update average rating
-        tmdb_id = serializer.validated_data['tmdb_id']
+    def perform_create(self, serializer) -> None:
+        rating = serializer.save()
         avg_rating = (
-            Rating.objects.filter(tmdb_id=tmdb_id).aggregate(Avg('rating'))['rating__avg'] or 0.0
+            Rating.objects.filter(movie_id=rating.movie_id).aggregate(Avg('rating'))['rating__avg']
+            or 0.0
         )
-        Movie.objects.filter(tmdb_id=tmdb_id).update(average_rating=avg_rating)
+        Movie.objects.filter(tmdb_id=rating.movie_id).update(average_rating=avg_rating)
 
 
 class WatchlistViewSet(viewsets.ModelViewSet):
-    """ViewSet for managing user watchlists.
-    - Requires user authentication.
-    - Sets the authenticated user as owner on create.
-    """
+    """ViewSet for managing the authenticated user's watchlist."""
 
-    queryset = Watchlist.objects.all()
     serializer_class = WatchlistSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsOwnerOrAdmin]
 
-    def perform_create(self, serializer):
-        """
-        Save the user as the owner of the watchlist item.
-        """
-        serializer.save(user=self.request.user)
+    def get_queryset(self):
+        qs = Watchlist.objects.select_related('movie', 'user')
+        if self.request.user.is_staff:
+            return qs.all()
+        return qs.filter(user=self.request.user)

@@ -1,16 +1,19 @@
 import unittest
+from unittest.mock import patch
 
 from django.urls import reverse
 from rest_framework import status
 
 from movie_recommendation.testing import (
     BaseAPITestCase,
+    build_tmdb_movie_detail,
     create_movie,
     create_rating,
     create_user,
     create_watchlist_entry,
 )
-from movies.models import Rating, Watchlist
+from movies.models import Movie, Rating, Watchlist
+from movies.tmdb import TMDbError, TMDbNotFoundError
 
 
 class RatingAndWatchlistTests(BaseAPITestCase):
@@ -18,6 +21,11 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         super().setUp()
         self.alice = create_user(email="alice@example.com", username="alice")
         self.bob = create_user(email="bob@example.com", username="bob")
+        self.staff = create_user(
+            email="staff@example.com",
+            username="staffuser",
+            is_staff=True,
+        )
         self.movie = create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
 
     def test_anonymous_cannot_access_ratings_or_watchlist(self) -> None:
@@ -34,15 +42,16 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.authenticate(self.alice)
         resp1 = self.client.post(
             reverse("rating-list"),
-            {"user": str(self.alice.user_id), "tmdb_id": 550, "rating": 8.0},
+            {"tmdb_id": 550, "rating": 8.0},
             format="json",
         )
         self.assertEqual(resp1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(resp1.data["user"], self.alice.user_id)
 
         self.authenticate(self.bob)
         resp2 = self.client.post(
             reverse("rating-list"),
-            {"user": str(self.bob.user_id), "tmdb_id": 550, "rating": 6.0},
+            {"tmdb_id": 550, "rating": 6.0},
             format="json",
         )
         self.assertEqual(resp2.status_code, status.HTTP_201_CREATED)
@@ -50,8 +59,66 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.movie.refresh_from_db()
         self.assertAlmostEqual(self.movie.average_rating, 7.0)
 
+    def test_spoofed_user_field_is_ignored_on_rating_and_watchlist_create(self) -> None:
+        self.authenticate(self.alice)
+        rating_resp = self.client.post(
+            reverse("rating-list"),
+            {"user": str(self.bob.user_id), "tmdb_id": 550, "rating": 9.0},
+            format="json",
+        )
+        self.assertEqual(rating_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Rating.objects.get(pk=rating_resp.data["id"]).user, self.alice)
+
+        wl_resp = self.client.post(
+            reverse("watchlist-list"),
+            {"user": str(self.bob.user_id), "tmdb_id": 550},
+            format="json",
+        )
+        self.assertEqual(wl_resp.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Watchlist.objects.get(pk=wl_resp.data["id"]).user, self.alice)
+
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    def test_rating_uncached_movie_fetches_and_links_movie(self, mock_details) -> None:
+        mock_details.return_value = build_tmdb_movie_detail(
+            tmdb_id=603, title="The Matrix", release_date="1999-03-31"
+        )
+        self.authenticate(self.alice)
+
+        response = self.client.post(
+            reverse("rating-list"),
+            {"tmdb_id": 603, "rating": 9.0},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(Movie.objects.filter(tmdb_id=603).exists())
+        rating = Rating.objects.get(pk=response.data["id"])
+        self.assertEqual(rating.movie_id, 603)
+
+    @patch("movies.services.TMDbAPI.get_movie_details")
+    def test_rating_nonexistent_or_unavailable_movie_returns_404_and_503(
+        self, mock_details
+    ) -> None:
+        self.authenticate(self.alice)
+
+        mock_details.side_effect = TMDbNotFoundError("missing")
+        not_found = self.client.post(
+            reverse("rating-list"),
+            {"tmdb_id": 999999, "rating": 7.0},
+            format="json",
+        )
+        self.assertEqual(not_found.status_code, status.HTTP_404_NOT_FOUND)
+
+        mock_details.side_effect = TMDbError("down")
+        unavailable = self.client.post(
+            reverse("watchlist-list"),
+            {"tmdb_id": 888888},
+            format="json",
+        )
+        self.assertEqual(unavailable.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+
     def test_update_and_delete_own_rating(self) -> None:
-        rating = create_rating(self.alice, tmdb_id=550, rating=7.0)
+        rating = create_rating(self.alice, movie=self.movie, rating=7.0)
         self.authenticate(self.alice)
         url = reverse("rating-detail", kwargs={"pk": rating.pk})
 
@@ -68,7 +135,7 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.authenticate(self.alice)
         create_resp = self.client.post(
             reverse("watchlist-list"),
-            {"user": str(self.alice.user_id), "tmdb_id": 550},
+            {"tmdb_id": 550},
             format="json",
         )
         self.assertEqual(create_resp.status_code, status.HTTP_201_CREATED)
@@ -84,44 +151,49 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.assertEqual(del_resp.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(Watchlist.objects.filter(pk=entry_id).exists())
 
-    @unittest.expectedFailure
     def test_user_cannot_view_update_or_delete_other_users_rating(self) -> None:
-        # Finding H2 (fixed in Stage 5): RatingViewSet does not scope queryset or enforce
-        # object-level ownership, allowing IDOR across users.
-        rating = create_rating(self.alice, tmdb_id=550, rating=8.0)
+        rating = create_rating(self.alice, movie=self.movie, rating=8.0)
         self.authenticate(self.bob)
         url = reverse("rating-detail", kwargs={"pk": rating.pk})
 
-        response = self.client.delete(url)
-
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND],
+        self.assertEqual(self.client.get(reverse("rating-list")).data, [])
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(
+            self.client.patch(url, {"rating": 1.0}, format="json").status_code,
+            status.HTTP_404_NOT_FOUND,
         )
+        self.assertEqual(self.client.delete(url).status_code, status.HTTP_404_NOT_FOUND)
 
-    @unittest.expectedFailure
     def test_user_cannot_view_update_or_delete_other_users_watchlist(self) -> None:
-        # Finding H2 (fixed in Stage 5): WatchlistViewSet does not scope queryset or enforce
-        # object-level ownership, allowing IDOR across users.
-        entry = create_watchlist_entry(self.alice, tmdb_id=550)
+        entry = create_watchlist_entry(self.alice, movie=self.movie)
         self.authenticate(self.bob)
         url = reverse("watchlist-detail", kwargs={"pk": entry.pk})
 
-        response = self.client.delete(url)
-
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND],
+        self.assertEqual(self.client.get(reverse("watchlist-list")).data, [])
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(
+            self.client.patch(url, {"tmdb_id": 550}, format="json").status_code,
+            status.HTTP_404_NOT_FOUND,
         )
+        self.assertEqual(self.client.delete(url).status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_staff_can_view_all_ratings_and_watchlists(self) -> None:
+        create_rating(self.alice, movie=self.movie, rating=8.0)
+        create_rating(self.bob, movie=self.movie, rating=6.0)
+        create_watchlist_entry(self.alice, movie=self.movie)
+        self.authenticate(self.staff)
+
+        self.assertEqual(len(self.client.get(reverse("rating-list")).data), 2)
+        self.assertEqual(len(self.client.get(reverse("watchlist-list")).data), 1)
 
     @unittest.expectedFailure
     def test_average_rating_recalculated_on_rating_update(self) -> None:
-        # Finding M1 (fixed in Stage 5): RatingViewSet only recalculates Movie.average_rating
+        # Finding M1 (fixed in Stage 5B): RatingViewSet only recalculates Movie.average_rating
         # in perform_create(), leaving it stale after PATCH/PUT.
         self.authenticate(self.alice)
         create_resp = self.client.post(
             reverse("rating-list"),
-            {"user": str(self.alice.user_id), "tmdb_id": 550, "rating": 4.0},
+            {"tmdb_id": 550, "rating": 4.0},
             format="json",
         )
         rating_id = create_resp.data["id"]
@@ -136,12 +208,12 @@ class RatingAndWatchlistTests(BaseAPITestCase):
 
     @unittest.expectedFailure
     def test_average_rating_recalculated_on_rating_delete(self) -> None:
-        # Finding M1 (fixed in Stage 5): RatingViewSet does not recalculate Movie.average_rating
+        # Finding M1 (fixed in Stage 5B): RatingViewSet does not recalculate Movie.average_rating
         # on DELETE, leaving a stale average after removing ratings.
         self.authenticate(self.alice)
         create_resp = self.client.post(
             reverse("rating-list"),
-            {"user": str(self.alice.user_id), "tmdb_id": 550, "rating": 8.0},
+            {"tmdb_id": 550, "rating": 8.0},
             format="json",
         )
         rating_id = create_resp.data["id"]
@@ -151,12 +223,12 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.assertAlmostEqual(self.movie.average_rating, 0.0)
 
     def test_duplicate_rating_returns_400_not_500(self) -> None:
-        create_rating(self.alice, tmdb_id=550, rating=8.0)
+        create_rating(self.alice, movie=self.movie, rating=8.0)
         self.authenticate(self.alice)
 
         response = self.client.post(
             reverse("rating-list"),
-            {"user": str(self.alice.user_id), "tmdb_id": 550, "rating": 9.0},
+            {"tmdb_id": 550, "rating": 9.0},
             format="json",
         )
 
@@ -166,12 +238,12 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         )
 
     def test_duplicate_watchlist_returns_400_not_500(self) -> None:
-        create_watchlist_entry(self.alice, tmdb_id=550)
+        create_watchlist_entry(self.alice, movie=self.movie)
         self.authenticate(self.alice)
 
         response = self.client.post(
             reverse("watchlist-list"),
-            {"user": str(self.alice.user_id), "tmdb_id": 550},
+            {"tmdb_id": 550},
             format="json",
         )
 

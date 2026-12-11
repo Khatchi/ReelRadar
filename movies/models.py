@@ -50,7 +50,11 @@ class Rating(models.Model):
         related_name='ratings',
     )
 
-    tmdb_id = models.IntegerField()
+    movie = models.ForeignKey(
+        Movie,
+        on_delete=models.CASCADE,
+        related_name='ratings',
+    )
 
     rating = models.FloatField()
 
@@ -58,18 +62,23 @@ class Rating(models.Model):
 
     def __str__(self):
         """returns a string representation of the rating."""
-        return f"Rating by {self.user.username} for TMDB ID {self.tmdb_id}: {self.rating}"
+        return f"Rating by {self.user.username} for TMDB ID {self.movie_id}: {self.rating}"
 
     class Meta:
         """Meta options for the Rating model."""
 
-        unique_together = ('user', 'tmdb_id')
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'movie'],
+                name='unique_user_movie_rating',
+            ),
+        ]
 
         ordering = ['-timestamp']
 
         indexes = [
             models.Index(fields=['user']),
-            models.Index(fields=['tmdb_id']),
+            models.Index(fields=['movie']),
             models.Index(fields=['rating']),
         ]
 
@@ -85,22 +94,31 @@ class Watchlist(models.Model):
         related_name='watchlists',
     )
 
-    tmdb_id = models.IntegerField()
+    movie = models.ForeignKey(
+        Movie,
+        on_delete=models.CASCADE,
+        related_name='watchlists',
+    )
 
     added_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         """returns a string representation of the watchlist entry."""
-        return f"Watchlist entry for {self.user.username} - TMDB ID {self.tmdb_id}"
+        return f"Watchlist entry for {self.user.username} - TMDB ID {self.movie_id}"
 
     class Meta:
         """Meta options for the Watchlist model."""
 
-        unique_together = ('user', 'tmdb_id')
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'movie'],
+                name='unique_user_movie_watchlist',
+            ),
+        ]
 
         ordering = ['-added_at']
 
         indexes = [
             models.Index(fields=['user']),
-            models.Index(fields=['tmdb_id']),
+            models.Index(fields=['movie']),
         ]
