@@ -16,7 +16,7 @@ class MovieForeignKeyMigrationTests(TransactionTestCase):
     def tearDown(self) -> None:
         # Ensure schema is always restored to latest migration state for subsequent tests.
         self.executor = MigrationExecutor(connection)
-        self.executor.migrate([("movies", "0005_finalize_movie_fk_and_constraints")])
+        self.executor.migrate([("movies", "0006_rating_integer_bounds")])
         super().tearDown()
 
     def test_backfill_links_existing_movie_and_creates_expired_placeholder_for_missing(

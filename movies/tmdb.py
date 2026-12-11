@@ -14,13 +14,22 @@ class TMDbNotFoundError(TMDbError):
     """Raised when the requested resource does not exist on TMDb."""
 
 
+MOVIE_CACHE_TTL = timedelta(hours=24)
+MOVIE_CACHE_TTL_SECONDS = int(MOVIE_CACHE_TTL.total_seconds())
+
+
+def normalize_discover_cache_key(genre_ids: list[int] | None) -> str:
+    """Return a deterministic cache key for discover queries."""
+    if not genre_ids:
+        return "tmdb:discover:all"
+    normalized = "_".join(str(gid) for gid in sorted(set(genre_ids)))
+    return f"tmdb:discover:{normalized}"
+
+
 class TMDbAPI:
-    """
-    Class to interact with The Movie Database (TMDb) API.
-    """
+    """Client for interacting with The Movie Database (TMDb) v3 API."""
 
     BASE_URL = "https://api.themoviedb.org/3"
-    CACHE_TIMEOUT = timedelta(hours=24).total_seconds()
     REQUEST_TIMEOUT = 10
 
     @staticmethod
@@ -46,28 +55,20 @@ class TMDbAPI:
 
     @staticmethod
     def get_movie_details(tmdb_id: int) -> dict[str, Any]:
-        """Fetch movie details from TMDb API."""
-        cache_key = f"movie_{tmdb_id}"
-        cached = cache.get(cache_key)
-        if cached:
-            return cached
-
+        """Fetch movie details from TMDb (cached in PostgreSQL by movies.services)."""
         url = f"{TMDbAPI.BASE_URL}/movie/{tmdb_id}"
         params = {
             'api_key': settings.TMDB_API_KEY,
             'language': 'en-US',
         }
-
-        data = TMDbAPI._get(url, params)
-        cache.set(cache_key, data, TMDbAPI.CACHE_TIMEOUT)
-        return data
+        return TMDbAPI._get(url, params)
 
     @staticmethod
     def get_trending_movies(time_window: str = 'day') -> list[dict[str, Any]]:
-        """Fetch trending movies from TMDb API."""
-        cache_key = f"trending_{time_window}"
+        """Fetch trending movies from TMDb (cached in Django cache for 24h)."""
+        cache_key = f"tmdb:trending:{time_window}"
         cached = cache.get(cache_key)
-        if cached:
+        if cached is not None:
             return cached
 
         url = f"{TMDbAPI.BASE_URL}/trending/movie/{time_window}"
@@ -81,15 +82,15 @@ class TMDbAPI:
         if not isinstance(results, list):
             raise TMDbError("Missing 'results' list in TMDb trending response.")
 
-        cache.set(cache_key, results, TMDbAPI.CACHE_TIMEOUT)
+        cache.set(cache_key, results, MOVIE_CACHE_TTL_SECONDS)
         return results
 
     @staticmethod
     def discover_movies(genre_ids: list[int] | None = None) -> list[dict[str, Any]]:
-        """Discover movies based on genre IDs."""
-        cache_key = f"discover_genres_{genre_ids}" if genre_ids else "discover_all"
+        """Discover movies by genre IDs from TMDb (cached in Django cache for 24h)."""
+        cache_key = normalize_discover_cache_key(genre_ids)
         cached = cache.get(cache_key)
-        if cached:
+        if cached is not None:
             return cached
 
         url = f"{TMDbAPI.BASE_URL}/discover/movie"
@@ -99,12 +100,39 @@ class TMDbAPI:
         }
 
         if genre_ids:
-            params['with_genres'] = ','.join(map(str, genre_ids))
+            params['with_genres'] = ','.join(str(gid) for gid in sorted(set(genre_ids)))
 
         payload = TMDbAPI._get(url, params)
         results = payload.get('results')
         if not isinstance(results, list):
             raise TMDbError("Missing 'results' list in TMDb discover response.")
 
-        cache.set(cache_key, results, TMDbAPI.CACHE_TIMEOUT)
+        cache.set(cache_key, results, MOVIE_CACHE_TTL_SECONDS)
         return results
+
+    @staticmethod
+    def get_movie_genres() -> dict[int, str]:
+        """Fetch and cache the TMDb genre ID-to-name mapping for 24h."""
+        cache_key = "tmdb:genres:movie"
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        url = f"{TMDbAPI.BASE_URL}/genre/movie/list"
+        params = {
+            'api_key': settings.TMDB_API_KEY,
+            'language': 'en-US',
+        }
+
+        payload = TMDbAPI._get(url, params)
+        raw_genres = payload.get('genres')
+        if not isinstance(raw_genres, list):
+            raise TMDbError("Missing 'genres' list in TMDb genres response.")
+
+        genre_map = {
+            int(g['id']): g['name']
+            for g in raw_genres
+            if isinstance(g, dict) and 'id' in g and isinstance(g.get('name'), str)
+        }
+        cache.set(cache_key, genre_map, MOVIE_CACHE_TTL_SECONDS)
+        return genre_map

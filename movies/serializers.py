@@ -1,5 +1,6 @@
 from typing import Any
 
+from django.db import IntegrityError, transaction
 from rest_framework import serializers
 
 from movies.models import Movie, Rating, Watchlist
@@ -26,9 +27,10 @@ class MovieSerializer(serializers.ModelSerializer):
 
 
 class RatingSerializer(serializers.ModelSerializer):
-    """Serializer for the Rating model accepting tmdb_id and linking to Movie."""
+    """Serializer for the Rating model accepting tmdb_id and whole-number ratings 1..10."""
 
     tmdb_id = serializers.IntegerField(source='movie_id')
+    rating = serializers.IntegerField(min_value=1, max_value=10)
 
     class Meta:
         model = Rating
@@ -45,9 +47,11 @@ class RatingSerializer(serializers.ModelSerializer):
         tmdb_id = validated_data.pop('movie_id')
         user = self.context['request'].user
         movie = get_or_fetch_movie(tmdb_id)
-        if Rating.objects.filter(user=user, movie=movie).exists():
+        try:
+            with transaction.atomic():
+                return Rating.objects.create(user=user, movie=movie, **validated_data)
+        except IntegrityError:
             raise serializers.ValidationError({'tmdb_id': 'You have already rated this movie.'})
-        return Rating.objects.create(user=user, movie=movie, **validated_data)
 
     def update(self, instance: Rating, validated_data: dict[str, Any]) -> Rating:
         validated_data.pop('movie_id', None)
@@ -73,8 +77,10 @@ class WatchlistSerializer(serializers.ModelSerializer):
         tmdb_id = validated_data.pop('movie_id')
         user = self.context['request'].user
         movie = get_or_fetch_movie(tmdb_id)
-        if Watchlist.objects.filter(user=user, movie=movie).exists():
+        try:
+            with transaction.atomic():
+                return Watchlist.objects.create(user=user, movie=movie)
+        except IntegrityError:
             raise serializers.ValidationError(
                 {'tmdb_id': 'This movie is already in your watchlist.'}
             )
-        return Watchlist.objects.create(user=user, movie=movie)

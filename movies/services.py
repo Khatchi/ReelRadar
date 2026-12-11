@@ -1,13 +1,15 @@
 import logging
-from datetime import timedelta
+from typing import Any
 
 import requests
+from django.db import transaction
+from django.db.models import Avg, Count
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import APIException, NotFound
 
-from movies.models import Movie
-from movies.tmdb import TMDbAPI, TMDbError, TMDbNotFoundError
+from movies.models import Movie, Rating
+from movies.tmdb import MOVIE_CACHE_TTL, TMDbAPI, TMDbError, TMDbNotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -28,12 +30,61 @@ def extract_release_year(release_date: str | None) -> int | None:
         return None
 
 
+def get_genre_map() -> dict[int, str]:
+    """Return cached TMDb genre ID-to-name mapping, degrading gracefully on error."""
+    try:
+        return TMDbAPI.get_movie_genres()
+    except (TMDbError, requests.RequestException) as exc:
+        logger.warning("Could not fetch TMDb genre map: %s", exc)
+        return {}
+
+
+def _extract_genre_names(
+    movie_data: dict[str, Any],
+    genre_map: dict[int, str] | None = None,
+) -> list[str]:
+    if isinstance(movie_data.get('genres'), list):
+        return [
+            g['name']
+            for g in movie_data['genres']
+            if isinstance(g, dict) and isinstance(g.get('name'), str)
+        ]
+    if genre_map and isinstance(movie_data.get('genre_ids'), list):
+        return [genre_map[gid] for gid in movie_data['genre_ids'] if gid in genre_map]
+    return []
+
+
+def upsert_movie_from_tmdb(
+    movie_data: dict[str, Any],
+    *,
+    genre_map: dict[int, str] | None = None,
+) -> Movie:
+    """Insert or update a local Movie record from a TMDb detail or list payload."""
+    defaults: dict[str, Any] = {
+        'title': movie_data.get('title') or '',
+        'release_year': extract_release_year(movie_data.get('release_date')),
+        'overview': movie_data.get('overview') or '',
+        'poster_path': movie_data.get('poster_path') or '',
+        'popularity': movie_data.get('popularity') or 0.0,
+    }
+    genres = _extract_genre_names(movie_data, genre_map=genre_map)
+    if genres or 'genres' in movie_data:
+        defaults['genres'] = genres
+
+    movie, created = Movie.objects.update_or_create(
+        tmdb_id=movie_data['id'],
+        defaults=defaults,
+    )
+    logger.info("%s movie: %s", "Created" if created else "Updated", movie.title)
+    return movie
+
+
 def get_or_fetch_movie(tmdb_id: int) -> Movie:
     """
-    Return a Movie from the local DB cache if updated within 24 hours;
+    Return a Movie from the local DB cache if updated within MOVIE_CACHE_TTL;
     otherwise fetch from TMDb, cache it locally, and return it.
     """
-    cache_threshold = timezone.now() - timedelta(hours=24)
+    cache_threshold = timezone.now() - MOVIE_CACHE_TTL
     movie = Movie.objects.filter(
         tmdb_id=tmdb_id,
         cached_at__gte=cache_threshold,
@@ -54,23 +105,20 @@ def get_or_fetch_movie(tmdb_id: int) -> Movie:
         logger.error("Unexpected TMDb payload for movie %s", tmdb_id)
         raise ServiceUnavailable("Received an unexpected response from the movie service.")
 
-    raw_genres = tmdb_data.get('genres') or []
-    genres = [
-        g['name']
-        for g in raw_genres
-        if isinstance(g, dict) and isinstance(g.get('name'), str)
-    ]
+    payload = {**tmdb_data, 'id': tmdb_id}
+    return upsert_movie_from_tmdb(payload)
 
-    movie, created = Movie.objects.update_or_create(
-        tmdb_id=tmdb_id,
-        defaults={
-            'title': tmdb_data.get('title') or '',
-            'release_year': extract_release_year(tmdb_data.get('release_date')),
-            'overview': tmdb_data.get('overview') or '',
-            'poster_path': tmdb_data.get('poster_path') or '',
-            'genres': genres,
-            'popularity': tmdb_data.get('popularity') or 0.0,
-        },
-    )
-    logger.info("%s movie: %s", "Created" if created else "Updated", movie.title)
-    return movie
+
+def recalculate_movie_average_rating(movie_id: int) -> float:
+    """
+    Recompute Movie.average_rating from the Rating table using DB aggregates
+    inside a transaction so concurrent updates stay consistent.
+    """
+    with transaction.atomic():
+        agg = Rating.objects.filter(movie_id=movie_id).aggregate(
+            avg=Avg('rating'),
+            count=Count('id'),
+        )
+        avg_rating = float(agg['avg']) if agg['count'] else 0.0
+        Movie.objects.filter(tmdb_id=movie_id).update(average_rating=avg_rating)
+        return avg_rating

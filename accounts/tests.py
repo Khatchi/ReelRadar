@@ -332,8 +332,9 @@ class UserViewSetTests(BaseAPITestCase):
         self.authenticate(self.user)
         response = self.client.get(reverse("user-list"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]["user_id"], str(self.user.user_id))
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(len(response.data["results"]), 1)
+        self.assertEqual(response.data["results"][0]["user_id"], str(self.user.user_id))
 
     def test_regular_user_can_retrieve_and_update_own_profile(self) -> None:
         self.authenticate(self.user)
@@ -378,7 +379,8 @@ class UserViewSetTests(BaseAPITestCase):
 
         list_resp = self.client.get(reverse("user-list"))
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(list_resp.data), 3)
+        self.assertEqual(list_resp.data["count"], 3)
+        self.assertEqual(len(list_resp.data["results"]), 3)
 
         create_resp = self.client.post(
             reverse("user-list"),

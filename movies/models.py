@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -56,7 +57,9 @@ class Rating(models.Model):
         related_name='ratings',
     )
 
-    rating = models.FloatField()
+    rating = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(10)],
+    )
 
     timestamp = models.DateTimeField(auto_now_add=True)
 
@@ -71,6 +74,10 @@ class Rating(models.Model):
             models.UniqueConstraint(
                 fields=['user', 'movie'],
                 name='unique_user_movie_rating',
+            ),
+            models.CheckConstraint(
+                condition=models.Q(rating__gte=1, rating__lte=10),
+                name='rating_between_1_and_10',
             ),
         ]
 

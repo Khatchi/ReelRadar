@@ -1,6 +1,6 @@
-import unittest
 from unittest.mock import patch
 
+from django.db import IntegrityError, transaction
 from django.urls import reverse
 from rest_framework import status
 
@@ -38,11 +38,44 @@ class RatingAndWatchlistTests(BaseAPITestCase):
             status.HTTP_401_UNAUTHORIZED,
         )
 
+    def test_rating_boundary_validation(self) -> None:
+        self.authenticate(self.alice)
+        url = reverse("rating-list")
+
+        for invalid_value in (0, 11, -1, 5.5, "eight"):
+            resp = self.client.post(
+                url,
+                {"tmdb_id": 550, "rating": invalid_value},
+                format="json",
+            )
+            self.assertEqual(
+                resp.status_code,
+                status.HTTP_400_BAD_REQUEST,
+                f"Expected 400 for rating={invalid_value!r}",
+            )
+
+        min_resp = self.client.post(url, {"tmdb_id": 550, "rating": 1}, format="json")
+        self.assertEqual(min_resp.status_code, status.HTTP_201_CREATED)
+
+        self.authenticate(self.bob)
+        max_resp = self.client.post(url, {"tmdb_id": 550, "rating": 10}, format="json")
+        self.assertEqual(max_resp.status_code, status.HTTP_201_CREATED)
+
+    def test_rating_db_check_constraint_enforces_1_to_10(self) -> None:
+        for invalid in (0, 11):
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    Rating.objects.create(
+                        user=self.alice,
+                        movie=self.movie,
+                        rating=invalid,
+                    )
+
     def test_create_rating_and_updates_movie_average_rating(self) -> None:
         self.authenticate(self.alice)
         resp1 = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 550, "rating": 8.0},
+            {"tmdb_id": 550, "rating": 8},
             format="json",
         )
         self.assertEqual(resp1.status_code, status.HTTP_201_CREATED)
@@ -51,7 +84,7 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.authenticate(self.bob)
         resp2 = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 550, "rating": 6.0},
+            {"tmdb_id": 550, "rating": 6},
             format="json",
         )
         self.assertEqual(resp2.status_code, status.HTTP_201_CREATED)
@@ -63,7 +96,7 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.authenticate(self.alice)
         rating_resp = self.client.post(
             reverse("rating-list"),
-            {"user": str(self.bob.user_id), "tmdb_id": 550, "rating": 9.0},
+            {"user": str(self.bob.user_id), "tmdb_id": 550, "rating": 9},
             format="json",
         )
         self.assertEqual(rating_resp.status_code, status.HTTP_201_CREATED)
@@ -86,7 +119,7 @@ class RatingAndWatchlistTests(BaseAPITestCase):
 
         response = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 603, "rating": 9.0},
+            {"tmdb_id": 603, "rating": 9},
             format="json",
         )
 
@@ -104,7 +137,7 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         mock_details.side_effect = TMDbNotFoundError("missing")
         not_found = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 999999, "rating": 7.0},
+            {"tmdb_id": 999999, "rating": 7},
             format="json",
         )
         self.assertEqual(not_found.status_code, status.HTTP_404_NOT_FOUND)
@@ -118,14 +151,14 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.assertEqual(unavailable.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
 
     def test_update_and_delete_own_rating(self) -> None:
-        rating = create_rating(self.alice, movie=self.movie, rating=7.0)
+        rating = create_rating(self.alice, movie=self.movie, rating=7)
         self.authenticate(self.alice)
         url = reverse("rating-detail", kwargs={"pk": rating.pk})
 
-        patch_resp = self.client.patch(url, {"rating": 9.0}, format="json")
+        patch_resp = self.client.patch(url, {"rating": 9}, format="json")
         self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
         rating.refresh_from_db()
-        self.assertEqual(rating.rating, 9.0)
+        self.assertEqual(rating.rating, 9)
 
         del_resp = self.client.delete(url)
         self.assertEqual(del_resp.status_code, status.HTTP_204_NO_CONTENT)
@@ -143,7 +176,8 @@ class RatingAndWatchlistTests(BaseAPITestCase):
 
         list_resp = self.client.get(reverse("watchlist-list"))
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(list_resp.data), 1)
+        self.assertEqual(list_resp.data["count"], 1)
+        self.assertEqual(len(list_resp.data["results"]), 1)
 
         del_resp = self.client.delete(
             reverse("watchlist-detail", kwargs={"pk": entry_id})
@@ -152,14 +186,14 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.assertFalse(Watchlist.objects.filter(pk=entry_id).exists())
 
     def test_user_cannot_view_update_or_delete_other_users_rating(self) -> None:
-        rating = create_rating(self.alice, movie=self.movie, rating=8.0)
+        rating = create_rating(self.alice, movie=self.movie, rating=8)
         self.authenticate(self.bob)
         url = reverse("rating-detail", kwargs={"pk": rating.pk})
 
-        self.assertEqual(self.client.get(reverse("rating-list")).data, [])
+        self.assertEqual(self.client.get(reverse("rating-list")).data["results"], [])
         self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(
-            self.client.patch(url, {"rating": 1.0}, format="json").status_code,
+            self.client.patch(url, {"rating": 1}, format="json").status_code,
             status.HTTP_404_NOT_FOUND,
         )
         self.assertEqual(self.client.delete(url).status_code, status.HTTP_404_NOT_FOUND)
@@ -169,7 +203,7 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.authenticate(self.bob)
         url = reverse("watchlist-detail", kwargs={"pk": entry.pk})
 
-        self.assertEqual(self.client.get(reverse("watchlist-list")).data, [])
+        self.assertEqual(self.client.get(reverse("watchlist-list")).data["results"], [])
         self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(
             self.client.patch(url, {"tmdb_id": 550}, format="json").status_code,
@@ -178,42 +212,36 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.assertEqual(self.client.delete(url).status_code, status.HTTP_404_NOT_FOUND)
 
     def test_staff_can_view_all_ratings_and_watchlists(self) -> None:
-        create_rating(self.alice, movie=self.movie, rating=8.0)
-        create_rating(self.bob, movie=self.movie, rating=6.0)
+        create_rating(self.alice, movie=self.movie, rating=8)
+        create_rating(self.bob, movie=self.movie, rating=6)
         create_watchlist_entry(self.alice, movie=self.movie)
         self.authenticate(self.staff)
 
-        self.assertEqual(len(self.client.get(reverse("rating-list")).data), 2)
-        self.assertEqual(len(self.client.get(reverse("watchlist-list")).data), 1)
+        self.assertEqual(self.client.get(reverse("rating-list")).data["count"], 2)
+        self.assertEqual(self.client.get(reverse("watchlist-list")).data["count"], 1)
 
-    @unittest.expectedFailure
     def test_average_rating_recalculated_on_rating_update(self) -> None:
-        # Finding M1 (fixed in Stage 5B): RatingViewSet only recalculates Movie.average_rating
-        # in perform_create(), leaving it stale after PATCH/PUT.
         self.authenticate(self.alice)
         create_resp = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 550, "rating": 4.0},
+            {"tmdb_id": 550, "rating": 4},
             format="json",
         )
         rating_id = create_resp.data["id"]
 
         self.client.patch(
             reverse("rating-detail", kwargs={"pk": rating_id}),
-            {"rating": 10.0},
+            {"rating": 10},
             format="json",
         )
         self.movie.refresh_from_db()
         self.assertAlmostEqual(self.movie.average_rating, 10.0)
 
-    @unittest.expectedFailure
     def test_average_rating_recalculated_on_rating_delete(self) -> None:
-        # Finding M1 (fixed in Stage 5B): RatingViewSet does not recalculate Movie.average_rating
-        # on DELETE, leaving a stale average after removing ratings.
         self.authenticate(self.alice)
         create_resp = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 550, "rating": 8.0},
+            {"tmdb_id": 550, "rating": 8},
             format="json",
         )
         rating_id = create_resp.data["id"]
@@ -222,20 +250,47 @@ class RatingAndWatchlistTests(BaseAPITestCase):
         self.movie.refresh_from_db()
         self.assertAlmostEqual(self.movie.average_rating, 0.0)
 
+    def test_average_rating_accurate_across_multiple_updates_and_deletes(self) -> None:
+        charlie = create_user(email="charlie@example.com", username="charlie")
+
+        self.authenticate(self.alice)
+        r1 = self.client.post(
+            reverse("rating-list"), {"tmdb_id": 550, "rating": 4}, format="json"
+        ).data["id"]
+        self.authenticate(self.bob)
+        r2 = self.client.post(
+            reverse("rating-list"), {"tmdb_id": 550, "rating": 8}, format="json"
+        ).data["id"]
+        self.authenticate(charlie)
+        self.client.post(
+            reverse("rating-list"), {"tmdb_id": 550, "rating": 9}, format="json"
+        )
+        self.movie.refresh_from_db()
+        self.assertAlmostEqual(self.movie.average_rating, 7.0)
+
+        self.authenticate(self.alice)
+        self.client.patch(
+            reverse("rating-detail", kwargs={"pk": r1}), {"rating": 10}, format="json"
+        )
+        self.movie.refresh_from_db()
+        self.assertAlmostEqual(self.movie.average_rating, 9.0)
+
+        self.authenticate(self.bob)
+        self.client.delete(reverse("rating-detail", kwargs={"pk": r2}))
+        self.movie.refresh_from_db()
+        self.assertAlmostEqual(self.movie.average_rating, 9.5)
+
     def test_duplicate_rating_returns_400_not_500(self) -> None:
-        create_rating(self.alice, movie=self.movie, rating=8.0)
+        create_rating(self.alice, movie=self.movie, rating=8)
         self.authenticate(self.alice)
 
         response = self.client.post(
             reverse("rating-list"),
-            {"tmdb_id": 550, "rating": 9.0},
+            {"tmdb_id": 550, "rating": 9},
             format="json",
         )
 
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_400_BAD_REQUEST, status.HTTP_409_CONFLICT],
-        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_duplicate_watchlist_returns_400_not_500(self) -> None:
         create_watchlist_entry(self.alice, movie=self.movie)
@@ -247,7 +302,26 @@ class RatingAndWatchlistTests(BaseAPITestCase):
             format="json",
         )
 
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_400_BAD_REQUEST, status.HTTP_409_CONFLICT],
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_rating_and_watchlist_filters(self) -> None:
+        movie2 = create_movie(tmdb_id=603, title="The Matrix", release_year=1999)
+        create_rating(self.alice, movie=self.movie, rating=4)
+        create_rating(self.alice, movie=movie2, rating=9)
+        create_watchlist_entry(self.alice, movie=self.movie)
+        create_watchlist_entry(self.alice, movie=movie2)
+        self.authenticate(self.alice)
+
+        by_movie = self.client.get(reverse("rating-list"), {"tmdb_id": 603})
+        self.assertEqual(by_movie.data["count"], 1)
+        self.assertEqual(by_movie.data["results"][0]["tmdb_id"], 603)
+
+        by_score = self.client.get(
+            reverse("rating-list"), {"min_rating": 5, "max_rating": 10}
         )
+        self.assertEqual(by_score.data["count"], 1)
+        self.assertEqual(by_score.data["results"][0]["rating"], 9)
+
+        wl_by_movie = self.client.get(reverse("watchlist-list"), {"tmdb_id": 550})
+        self.assertEqual(wl_by_movie.data["count"], 1)
+        self.assertEqual(wl_by_movie.data["results"][0]["tmdb_id"], 550)

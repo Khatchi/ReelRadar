@@ -80,7 +80,7 @@ def create_rating(
     *,
     movie: Movie | None = None,
     tmdb_id: int = 550,
-    rating: float = 8.0,
+    rating: int = 8,
 ) -> Rating:
     if movie is None:
         movie, _ = Movie.objects.get_or_create(
@@ -146,8 +146,9 @@ def build_tmdb_movie_list_item(
     overview: str | None = "An insomniac office worker forms an underground fight club.",
     poster_path: str | None = "/fight_club.jpg",
     popularity: float = 85.5,
+    genre_ids: list[int] | None = None,
 ) -> dict[str, Any]:
-    return {
+    item: dict[str, Any] = {
         "id": tmdb_id,
         "title": title,
         "release_date": release_date,
@@ -155,3 +156,6 @@ def build_tmdb_movie_list_item(
         "poster_path": poster_path,
         "popularity": popularity,
     }
+    if genre_ids is not None:
+        item["genre_ids"] = genre_ids
+    return item

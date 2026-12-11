@@ -1,16 +1,22 @@
 import logging
 
 import requests
-from django.db.models import Avg
+from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
+from movies.filters import MovieFilter, RatingFilter, WatchlistFilter
 from movies.models import Movie, Rating, Watchlist
 from movies.permissions import IsOwnerOrAdmin, MovieAccessPermission
 from movies.serializers import MovieSerializer, RatingSerializer, WatchlistSerializer
-from movies.services import extract_release_year, get_or_fetch_movie
+from movies.services import (
+    get_genre_map,
+    get_or_fetch_movie,
+    recalculate_movie_average_rating,
+    upsert_movie_from_tmdb,
+)
 from movies.tmdb import TMDbAPI, TMDbError
 
 logger = logging.getLogger(__name__)
@@ -23,6 +29,10 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = MovieSerializer
     lookup_field = 'tmdb_id'
     permission_classes = [MovieAccessPermission]
+    filterset_class = MovieFilter
+    search_fields = ['title']
+    ordering_fields = ['popularity', 'release_year', 'average_rating']
+    ordering = ['-release_year']
 
     def get_object(self) -> Movie:
         raw_tmdb_id = self.kwargs.get('tmdb_id')
@@ -33,6 +43,15 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             raise NotFound("Invalid TMDb ID format.")
         return get_or_fetch_movie(tmdb_id)
 
+    def _cache_and_serialize_tmdb_list(self, movies_data: list[dict]) -> Response:
+        genre_map = get_genre_map()
+        movies = [
+            upsert_movie_from_tmdb(movie_data, genre_map=genre_map)
+            for movie_data in movies_data[:20]
+        ]
+        serializer = self.get_serializer(movies, many=True)
+        return Response(serializer.data)
+
     @action(detail=False, methods=['get'])
     def trending(self, request) -> Response:
         """Get trending movies from TMDb."""
@@ -40,26 +59,8 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
             time_window = request.query_params.get('time_window', 'day')
             if time_window not in ['day', 'week']:
                 time_window = 'day'
-
             movies_data = TMDbAPI.get_trending_movies(time_window)
-
-            movies = []
-            for movie_data in movies_data[:20]:
-                movie, _ = Movie.objects.update_or_create(
-                    tmdb_id=movie_data['id'],
-                    defaults={
-                        'title': movie_data.get('title') or '',
-                        'release_year': extract_release_year(movie_data.get('release_date')),
-                        'overview': movie_data.get('overview') or '',
-                        'poster_path': movie_data.get('poster_path') or '',
-                        'popularity': movie_data.get('popularity') or 0.0,
-                    },
-                )
-                movies.append(movie)
-
-            serializer = self.get_serializer(movies, many=True)
-            return Response(serializer.data)
-
+            return self._cache_and_serialize_tmdb_list(movies_data)
         except (TMDbError, requests.RequestException) as exc:
             logger.error("Error fetching trending movies: %s", exc)
             return Response(
@@ -84,24 +85,7 @@ class MovieViewSet(viewsets.ReadOnlyModelViewSet):
 
         try:
             movies_data = TMDbAPI.discover_movies(genre_ids)
-
-            movies = []
-            for movie_data in movies_data[:20]:
-                movie, _ = Movie.objects.update_or_create(
-                    tmdb_id=movie_data['id'],
-                    defaults={
-                        'title': movie_data.get('title') or '',
-                        'release_year': extract_release_year(movie_data.get('release_date')),
-                        'overview': movie_data.get('overview') or '',
-                        'poster_path': movie_data.get('poster_path') or '',
-                        'popularity': movie_data.get('popularity') or 0.0,
-                    },
-                )
-                movies.append(movie)
-
-            serializer = self.get_serializer(movies, many=True)
-            return Response(serializer.data)
-
+            return self._cache_and_serialize_tmdb_list(movies_data)
         except (TMDbError, requests.RequestException) as exc:
             logger.error("Error discovering movies: %s", exc)
             return Response(
@@ -115,6 +99,9 @@ class RatingViewSet(viewsets.ModelViewSet):
 
     serializer_class = RatingSerializer
     permission_classes = [IsOwnerOrAdmin]
+    filterset_class = RatingFilter
+    ordering_fields = ['rating', 'timestamp']
+    ordering = ['-timestamp']
 
     def get_queryset(self):
         qs = Rating.objects.select_related('movie', 'user')
@@ -123,12 +110,20 @@ class RatingViewSet(viewsets.ModelViewSet):
         return qs.filter(user=self.request.user)
 
     def perform_create(self, serializer) -> None:
-        rating = serializer.save()
-        avg_rating = (
-            Rating.objects.filter(movie_id=rating.movie_id).aggregate(Avg('rating'))['rating__avg']
-            or 0.0
-        )
-        Movie.objects.filter(tmdb_id=rating.movie_id).update(average_rating=avg_rating)
+        with transaction.atomic():
+            rating = serializer.save()
+            recalculate_movie_average_rating(rating.movie_id)
+
+    def perform_update(self, serializer) -> None:
+        with transaction.atomic():
+            rating = serializer.save()
+            recalculate_movie_average_rating(rating.movie_id)
+
+    def perform_destroy(self, instance: Rating) -> None:
+        movie_id = instance.movie_id
+        with transaction.atomic():
+            instance.delete()
+            recalculate_movie_average_rating(movie_id)
 
 
 class WatchlistViewSet(viewsets.ModelViewSet):
@@ -136,6 +131,9 @@ class WatchlistViewSet(viewsets.ModelViewSet):
 
     serializer_class = WatchlistSerializer
     permission_classes = [IsOwnerOrAdmin]
+    filterset_class = WatchlistFilter
+    ordering_fields = ['added_at']
+    ordering = ['-added_at']
 
     def get_queryset(self):
         qs = Watchlist.objects.select_related('movie', 'user')

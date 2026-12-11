@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',
+    'django_filters',
     'drf_yasg',
     'accounts',
     'movies',
@@ -70,10 +71,16 @@ REST_FRAMEWORK = {
         'rest_framework.throttling.ScopedRateThrottle',
     ],
     'DEFAULT_THROTTLE_RATES': {
-        'anon': '30/minute',
+        'anon': '60/minute',
         'user': '120/minute',
         'auth': '10/minute',
     },
+    'DEFAULT_PAGINATION_CLASS': 'movie_recommendation.pagination.StandardResultsSetPagination',
+    'DEFAULT_FILTER_BACKENDS': [
+        'django_filters.rest_framework.DjangoFilterBackend',
+        'rest_framework.filters.SearchFilter',
+        'rest_framework.filters.OrderingFilter',
+    ],
 }
 
 # Middleware
@@ -199,5 +206,17 @@ REDOC_SETTINGS = {
 
 # TMDB API settings
 TMDB_API_KEY = env('TMDB_API_KEY')
+
+# Cache configuration
+# Note: LocMemCache is per-process memory. Under multiple Gunicorn workers,
+# each worker keeps independent cache entries and DRF throttle counters.
+# Switch to a shared backend (e.g., Redis) for multi-worker deployments.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'reelradar-default',
+    }
+}
+
 
 

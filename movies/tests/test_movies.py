@@ -16,10 +16,51 @@ from movie_recommendation.testing import (
 )
 from movies.models import Movie
 from movies.services import ServiceUnavailable, get_or_fetch_movie
-from movies.tmdb import TMDbAPI, TMDbError, TMDbNotFoundError
+from movies.tmdb import (
+    TMDbAPI,
+    TMDbError,
+    TMDbNotFoundError,
+    normalize_discover_cache_key,
+)
 
 
 class TMDbAPITests(BaseAPITestCase):
+    def test_normalize_discover_cache_key_sorts_and_deduplicates(self) -> None:
+        self.assertEqual(normalize_discover_cache_key(None), "tmdb:discover:all")
+        self.assertEqual(normalize_discover_cache_key([]), "tmdb:discover:all")
+        self.assertEqual(
+            normalize_discover_cache_key([28, 12, 28]),
+            normalize_discover_cache_key([12, 28]),
+        )
+        self.assertEqual(normalize_discover_cache_key([28, 12]), "tmdb:discover:12_28")
+
+    @patch("movies.tmdb.requests.get")
+    def test_discover_movies_shares_cache_for_reordered_genres(self, mock_get) -> None:
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"results": [build_tmdb_movie_list_item(tmdb_id=1)]}
+        mock_get.return_value = mock_resp
+
+        first = TMDbAPI.discover_movies([28, 12])
+        second = TMDbAPI.discover_movies([12, 28, 28])
+
+        self.assertEqual(first, second)
+        mock_get.assert_called_once()
+
+    @patch("movies.tmdb.requests.get")
+    def test_get_movie_genres_fetches_and_caches_map(self, mock_get) -> None:
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {
+            "genres": [{"id": 28, "name": "Action"}, {"id": 18, "name": "Drama"}]
+        }
+        mock_get.return_value = mock_resp
+
+        first = TMDbAPI.get_movie_genres()
+        second = TMDbAPI.get_movie_genres()
+
+        self.assertEqual(first, {28: "Action", 18: "Drama"})
+        self.assertEqual(second, first)
+        mock_get.assert_called_once()
+
     @patch("movies.tmdb.requests.get")
     def test_get_movie_details_passes_timeout(self, mock_get) -> None:
         mock_resp = MagicMock(status_code=200)
@@ -103,18 +144,19 @@ class MovieViewSetTests(BaseAPITestCase):
         with self.assertRaises(AssertionError):
             TMDbAPI.get_movie_details(550)
 
+    @patch("movies.views.get_genre_map", return_value={28: "Action"})
     @patch("movies.services.TMDbAPI.get_movie_details")
     @patch("movies.views.TMDbAPI.discover_movies")
     @patch("movies.views.TMDbAPI.get_trending_movies")
     def test_anonymous_can_read_all_movie_endpoints(
-        self, mock_trending, mock_discover, mock_details
+        self, mock_trending, mock_discover, mock_details, _mock_genres
     ) -> None:
         create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
         mock_trending.return_value = [
-            build_tmdb_movie_list_item(tmdb_id=10, title="Trending One"),
+            build_tmdb_movie_list_item(tmdb_id=10, title="Trending One", genre_ids=[28]),
         ]
         mock_discover.return_value = [
-            build_tmdb_movie_list_item(tmdb_id=20, title="Discover One"),
+            build_tmdb_movie_list_item(tmdb_id=20, title="Discover One", genre_ids=[28]),
         ]
 
         self.assertEqual(
@@ -146,7 +188,7 @@ class MovieViewSetTests(BaseAPITestCase):
             [status.HTTP_403_FORBIDDEN, status.HTTP_405_METHOD_NOT_ALLOWED],
         )
 
-    def test_list_movies_authenticated_returns_cached_movies(self) -> None:
+    def test_list_movies_authenticated_returns_paginated_cached_movies(self) -> None:
         create_movie(tmdb_id=550, title="Fight Club", release_year=1999)
         create_movie(tmdb_id=603, title="The Matrix", release_year=1999)
         self.authenticate(self.user)
@@ -154,7 +196,72 @@ class MovieViewSetTests(BaseAPITestCase):
         response = self.client.get(reverse("movie-list"))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 2)
+        self.assertEqual(set(response.data.keys()), {"count", "next", "previous", "results"})
+        self.assertEqual(response.data["count"], 2)
+        self.assertEqual(len(response.data["results"]), 2)
+
+    def test_movie_list_pagination_page_size_and_max_cap(self) -> None:
+        for i in range(1, 26):
+            create_movie(tmdb_id=1000 + i, title=f"Movie {i}", release_year=2000 + (i % 20))
+
+        default_resp = self.client.get(reverse("movie-list"))
+        self.assertEqual(default_resp.data["count"], 25)
+        self.assertEqual(len(default_resp.data["results"]), 20)
+        self.assertIsNotNone(default_resp.data["next"])
+
+        custom_resp = self.client.get(reverse("movie-list"), {"page_size": 5, "page": 2})
+        self.assertEqual(len(custom_resp.data["results"]), 5)
+        self.assertIsNotNone(custom_resp.data["previous"])
+
+        capped_resp = self.client.get(reverse("movie-list"), {"page_size": 500})
+        self.assertEqual(len(capped_resp.data["results"]), 25)
+
+    def test_movie_filtering_search_and_ordering(self) -> None:
+        create_movie(
+            tmdb_id=1,
+            title="Inception",
+            release_year=2010,
+            genres=["Sci-Fi", "Action"],
+            average_rating=9.0,
+            popularity=95.0,
+        )
+        create_movie(
+            tmdb_id=2,
+            title="The Notebook",
+            release_year=2004,
+            genres=["Romance", "Drama"],
+            average_rating=7.0,
+            popularity=60.0,
+        )
+        create_movie(
+            tmdb_id=3,
+            title="Interstellar",
+            release_year=2014,
+            genres=["Sci-Fi", "Drama"],
+            average_rating=8.5,
+            popularity=99.0,
+        )
+
+        by_genre = self.client.get(reverse("movie-list"), {"genre": "Sci-Fi"})
+        self.assertEqual({m["tmdb_id"] for m in by_genre.data["results"]}, {1, 3})
+
+        by_year = self.client.get(
+            reverse("movie-list"),
+            {"release_year_min": 2005, "release_year_max": 2012},
+        )
+        self.assertEqual([m["tmdb_id"] for m in by_year.data["results"]], [1])
+
+        by_rating = self.client.get(reverse("movie-list"), {"min_rating": 8.0})
+        self.assertEqual({m["tmdb_id"] for m in by_rating.data["results"]}, {1, 3})
+
+        by_search = self.client.get(reverse("movie-list"), {"search": "Incep"})
+        self.assertEqual([m["tmdb_id"] for m in by_search.data["results"]], [1])
+
+        by_pop = self.client.get(reverse("movie-list"), {"ordering": "-popularity"})
+        self.assertEqual([m["tmdb_id"] for m in by_pop.data["results"]], [3, 1, 2])
+
+        by_avg = self.client.get(reverse("movie-list"), {"ordering": "average_rating"})
+        self.assertEqual([m["tmdb_id"] for m in by_avg.data["results"]], [2, 3, 1])
 
     @patch("movies.services.TMDbAPI.get_movie_details")
     def test_retrieve_movie_cache_hit_under_24h_skips_tmdb(self, mock_details) -> None:
@@ -202,10 +309,15 @@ class MovieViewSetTests(BaseAPITestCase):
         mock_details.assert_called_once_with(550)
         self.assertEqual(response.data["title"], "Updated Title")
 
+    @patch("movies.views.get_genre_map", return_value={28: "Action", 12: "Adventure"})
     @patch("movies.views.TMDbAPI.get_trending_movies")
-    def test_trending_movies_fetches_and_caches_movies(self, mock_trending) -> None:
+    def test_trending_movies_fetches_caches_and_maps_genre_ids(
+        self, mock_trending, _mock_genres
+    ) -> None:
         mock_trending.return_value = [
-            build_tmdb_movie_list_item(tmdb_id=10, title="Trending One"),
+            build_tmdb_movie_list_item(
+                tmdb_id=10, title="Trending One", genre_ids=[28, 12]
+            ),
         ]
         self.authenticate(self.user)
 
@@ -213,7 +325,8 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_trending.assert_called_with("week")
         self.assertEqual(len(response.data), 1)
-        self.assertTrue(Movie.objects.filter(tmdb_id=10).exists())
+        cached = Movie.objects.get(tmdb_id=10)
+        self.assertEqual(cached.genres, ["Action", "Adventure"])
 
         fallback = self.client.get(
             reverse("movie-trending"), {"time_window": "invalid"}
@@ -221,10 +334,11 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(fallback.status_code, status.HTTP_200_OK)
         mock_trending.assert_called_with("day")
 
+    @patch("movies.views.get_genre_map", return_value={28: "Action"})
     @patch("movies.views.TMDbAPI.discover_movies")
-    def test_discover_movies_with_valid_genres(self, mock_discover) -> None:
+    def test_discover_movies_with_valid_genres(self, mock_discover, _mock_genres) -> None:
         mock_discover.return_value = [
-            build_tmdb_movie_list_item(tmdb_id=20, title="Action Hit"),
+            build_tmdb_movie_list_item(tmdb_id=20, title="Action Hit", genre_ids=[28]),
         ]
         self.authenticate(self.user)
 
@@ -267,9 +381,10 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
         self.assertNotIn("secret internal traceback", str(response.data))
 
+    @patch("movies.views.get_genre_map", return_value={})
     @patch("movies.views.TMDbAPI.get_trending_movies")
     def test_trending_handles_null_release_date_and_poster_path(
-        self, mock_trending
+        self, mock_trending, _mock_genres
     ) -> None:
         mock_trending.return_value = [
             build_tmdb_movie_list_item(
@@ -290,8 +405,11 @@ class MovieViewSetTests(BaseAPITestCase):
         self.assertEqual(movie.poster_path, "")
         self.assertEqual(movie.overview, "")
 
+    @patch("movies.views.get_genre_map", return_value={})
     @patch("movies.views.TMDbAPI.get_trending_movies")
-    def test_anonymous_can_browse_trending_and_discover(self, mock_trending) -> None:
+    def test_anonymous_can_browse_trending_and_discover(
+        self, mock_trending, _mock_genres
+    ) -> None:
         mock_trending.return_value = [
             build_tmdb_movie_list_item(tmdb_id=10, title="Trending One"),
         ]
