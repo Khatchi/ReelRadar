@@ -11,7 +11,7 @@ class Movie(models.Model):
 
     title = models.CharField(max_length=255)
 
-    release_year = models.IntegerField()
+    release_year = models.IntegerField(null=True, blank=True)
 
     overview = models.TextField(blank=True)
 

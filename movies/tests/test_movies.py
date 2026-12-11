@@ -1,12 +1,11 @@
 import unittest
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import requests
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APIClient
 
 from movie_recommendation.testing import (
     BaseAPITestCase,
@@ -16,7 +15,44 @@ from movie_recommendation.testing import (
     create_user,
 )
 from movies.models import Movie
-from movies.tmdb import TMDbAPI
+from movies.tmdb import TMDbAPI, TMDbError, TMDbNotFoundError
+
+
+class TMDbAPITests(BaseAPITestCase):
+    @patch("movies.tmdb.requests.get")
+    def test_get_movie_details_passes_timeout(self, mock_get) -> None:
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = build_tmdb_movie_detail(tmdb_id=550)
+        mock_get.return_value = mock_resp
+
+        data = TMDbAPI.get_movie_details(550)
+
+        self.assertEqual(data["id"], 550)
+        _, kwargs = mock_get.call_args
+        self.assertEqual(kwargs["timeout"], TMDbAPI.REQUEST_TIMEOUT)
+
+    @patch("movies.tmdb.requests.get")
+    def test_get_movie_details_maps_404_to_tmdb_not_found_error(self, mock_get) -> None:
+        mock_get.return_value = MagicMock(status_code=404)
+
+        with self.assertRaises(TMDbNotFoundError):
+            TMDbAPI.get_movie_details(9999999)
+
+    @patch("movies.tmdb.requests.get")
+    def test_get_movie_details_maps_timeout_to_tmdb_error(self, mock_get) -> None:
+        mock_get.side_effect = requests.Timeout("connect timed out")
+
+        with self.assertRaises(TMDbError):
+            TMDbAPI.get_movie_details(550)
+
+    @patch("movies.tmdb.requests.get")
+    def test_get_trending_movies_maps_5xx_to_tmdb_error(self, mock_get) -> None:
+        mock_resp = MagicMock(status_code=500)
+        mock_resp.raise_for_status.side_effect = requests.HTTPError("500 Server Error")
+        mock_get.return_value = mock_resp
+
+        with self.assertRaises(TMDbError):
+            TMDbAPI.get_trending_movies()
 
 
 class MovieViewSetTests(BaseAPITestCase):
@@ -131,46 +167,45 @@ class MovieViewSetTests(BaseAPITestCase):
         response = self.client.get(reverse("movie-discover"), {"genres": "abc,28"})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
-    @unittest.expectedFailure
     def test_retrieve_invalid_tmdb_id_returns_404(self) -> None:
-        # Finding H1 (fixed in Stage 3): MovieViewSet.get_object() raises
-        # status.HTTP_404_NOT_FOUND("...") which crashes with TypeError (HTTP 500).
-        client = APIClient(raise_request_exception=False)
-        client.force_authenticate(user=self.user)
+        self.authenticate(self.user)
 
-        response = client.get(reverse("movie-detail", kwargs={"tmdb_id": "not-an-int"}))
+        response = self.client.get(
+            reverse("movie-detail", kwargs={"tmdb_id": "not-an-int"})
+        )
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    @unittest.expectedFailure
+    @patch("movies.views.TMDbAPI.get_movie_details")
+    def test_retrieve_nonexistent_tmdb_movie_returns_404(self, mock_details) -> None:
+        mock_details.side_effect = TMDbNotFoundError("not found")
+        self.authenticate(self.user)
+
+        response = self.client.get(reverse("movie-detail", kwargs={"tmdb_id": 9999999}))
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
     @patch("movies.views.TMDbAPI.get_movie_details")
     def test_retrieve_movie_tmdb_error_returns_non_500(self, mock_details) -> None:
-        # Finding H1 (fixed in Stage 3): RequestException in MovieViewSet.get_object()
-        # triggers raise status.HTTP_404_NOT_FOUND(...) -> TypeError (HTTP 500).
-        mock_details.side_effect = requests.RequestException("TMDb down")
-        client = APIClient(raise_request_exception=False)
-        client.force_authenticate(user=self.user)
+        mock_details.side_effect = requests.RequestException("secret internal traceback")
+        self.authenticate(self.user)
 
-        response = client.get(reverse("movie-detail", kwargs={"tmdb_id": 999999}))
+        response = self.client.get(reverse("movie-detail", kwargs={"tmdb_id": 999999}))
 
-        self.assertIn(
-            response.status_code,
-            [status.HTTP_404_NOT_FOUND, status.HTTP_503_SERVICE_UNAVAILABLE],
-        )
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertNotIn("secret internal traceback", str(response.data))
 
-    @unittest.expectedFailure
     @patch("movies.views.TMDbAPI.get_trending_movies")
     def test_trending_handles_null_release_date_and_poster_path(
         self, mock_trending
     ) -> None:
-        # Finding H4 (fixed in Stage 3): Movie.release_year and poster_path are NOT NULL,
-        # so empty release_date / null poster_path from TMDb causes IntegrityError -> 503.
         mock_trending.return_value = [
             build_tmdb_movie_list_item(
                 tmdb_id=777,
                 title="Upcoming Film",
                 release_date="",
                 poster_path=None,
+                overview=None,
             )
         ]
         self.authenticate(self.user)
@@ -178,6 +213,10 @@ class MovieViewSetTests(BaseAPITestCase):
         response = self.client.get(reverse("movie-trending"))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        movie = Movie.objects.get(tmdb_id=777)
+        self.assertIsNone(movie.release_year)
+        self.assertEqual(movie.poster_path, "")
+        self.assertEqual(movie.overview, "")
 
     @unittest.expectedFailure
     @patch("movies.views.TMDbAPI.get_trending_movies")

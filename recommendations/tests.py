@@ -1,4 +1,3 @@
-import unittest
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -6,7 +5,6 @@ import requests
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.test import APIClient
 
 from movie_recommendation.testing import (
     BaseAPITestCase,
@@ -14,6 +12,7 @@ from movie_recommendation.testing import (
     create_recommendation,
     create_user,
 )
+from movies.tmdb import TMDbError
 from recommendations.models import Recommendation
 
 
@@ -75,16 +74,23 @@ class RecommendationViewSetTests(BaseAPITestCase):
         response = self.client.post(reverse("recommendation-list"), {}, format="json")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
-    @unittest.expectedFailure
     @patch("recommendations.views.TMDbAPI.get_trending_movies")
     def test_recommendations_tmdb_failure_returns_503_not_500(
         self, mock_trending
     ) -> None:
-        # Finding M3 (fixed in Stage 3): RecommendationViewSet.list() has no try/except
-        # around TMDbAPI.get_trending_movies(), so RequestException bubbles up as HTTP 500.
         mock_trending.side_effect = requests.RequestException("TMDb unavailable")
-        client = APIClient(raise_request_exception=False)
 
-        response = client.get(reverse("recommendation-list"))
+        response = self.client.get(reverse("recommendation-list"))
 
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    @patch("recommendations.views.TMDbAPI.get_trending_movies")
+    def test_recommendations_tmdb_error_returns_503_without_internal_details(
+        self, mock_trending
+    ) -> None:
+        mock_trending.side_effect = TMDbError("sensitive upstream detail")
+
+        response = self.client.get(reverse("recommendation-list"))
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertNotIn("sensitive upstream detail", str(response.data))
