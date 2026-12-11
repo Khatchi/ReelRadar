@@ -1,8 +1,19 @@
-from rest_framework import permissions, viewsets
+from rest_framework import generics, permissions, status, viewsets
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import User
-from accounts.serializers import UserSerializer
+from accounts.serializers import (
+    CurrentUserSerializer,
+    LogoutSerializer,
+    PasswordChangeSerializer,
+    RegisterSerializer,
+    UserSerializer,
+)
 
 
 class UserViewSet(viewsets.ModelViewSet):
@@ -17,25 +28,16 @@ class UserViewSet(viewsets.ModelViewSet):
     queryset = User.objects.all()
 
     def get_queryset(self):
-        """
-        Restrict regular users to their own profile; admins can see all users.
-        """
         if self.request.user.is_staff:
             return User.objects.all()
         return User.objects.filter(user_id=self.request.user.user_id)
 
     def perform_create(self, serializer):
-        """
-        Ensure only admins can create users.
-        """
         if not self.request.user.is_staff:
             raise PermissionDenied("Only admins can create users.")
         serializer.save()
 
     def perform_update(self, serializer):
-        """
-        Allow users to update their own profile; admins can update any user.
-        """
         if not self.request.user.is_staff and str(self.request.user.user_id) != str(
             self.kwargs.get('pk')
         ):
@@ -43,9 +45,63 @@ class UserViewSet(viewsets.ModelViewSet):
         serializer.save()
 
     def perform_destroy(self, instance):
-        """
-        Ensure only admins can delete users.
-        """
         if not self.request.user.is_staff:
             raise PermissionDenied("Only admins can delete users.")
         instance.delete()
+
+
+class RegisterView(generics.CreateAPIView):
+    """Public registration endpoint."""
+
+    serializer_class = RegisterSerializer
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = 'auth'
+
+
+class LogoutView(APIView):
+    """Blacklist the supplied refresh token to log out a session."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request) -> Response:
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            token = RefreshToken(serializer.validated_data['refresh'])
+            token.blacklist()
+        except TokenError:
+            return Response(
+                {'detail': 'Invalid or expired refresh token.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(status=status.HTTP_205_RESET_CONTENT)
+
+
+class CurrentUserView(generics.RetrieveUpdateAPIView):
+    """Retrieve or partially update the authenticated user's profile."""
+
+    serializer_class = CurrentUserSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    http_method_names = ['get', 'patch', 'head', 'options']
+
+    def get_object(self) -> User:
+        return self.request.user
+
+
+class PasswordChangeView(APIView):
+    """Change the authenticated user's password and revoke all outstanding refresh tokens."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request) -> Response:
+        serializer = PasswordChangeSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+
+        user = request.user
+        user.set_password(serializer.validated_data['new_password'])
+        user.save(update_fields=['password'])
+
+        for token in OutstandingToken.objects.filter(user=user):
+            BlacklistedToken.objects.get_or_create(token=token)
+
+        return Response({'detail': 'Password updated successfully.'}, status=status.HTTP_200_OK)

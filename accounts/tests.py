@@ -1,5 +1,3 @@
-import unittest
-
 from django.urls import reverse
 from rest_framework import status
 
@@ -17,38 +15,302 @@ class JWTAuthTests(BaseAPITestCase):
             password=self.password,
         )
 
-    def test_jwt_login_with_email_returns_tokens_and_user_id(self) -> None:
-        response = self.client.post(
+    def _login(self, email: str | None = None, password: str | None = None):
+        return self.client.post(
             reverse("token_obtain_pair"),
-            {"email": self.user.email, "password": self.password},
+            {
+                "email": email or self.user.email,
+                "password": password or self.password,
+            },
             format="json",
         )
+
+    def test_jwt_login_with_email_returns_tokens_and_user_id(self) -> None:
+        response = self._login()
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("access", response.data)
         self.assertIn("refresh", response.data)
         self.assertEqual(response.data["user_id"], str(self.user.user_id))
 
     def test_jwt_login_invalid_credentials_returns_401(self) -> None:
+        response = self._login(password="WrongPassword!")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_jwt_refresh_rotates_and_blacklists_old_token(self) -> None:
+        login = self._login()
+        old_refresh = login.data["refresh"]
+
+        refresh_resp = self.client.post(
+            reverse("token_refresh"),
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(refresh_resp.status_code, status.HTTP_200_OK)
+        self.assertIn("access", refresh_resp.data)
+        self.assertIn("refresh", refresh_resp.data)
+        self.assertNotEqual(refresh_resp.data["refresh"], old_refresh)
+
+        reuse_resp = self.client.post(
+            reverse("token_refresh"),
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(reuse_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_logout_blacklists_refresh_token_and_prevents_reuse(self) -> None:
+        login = self._login()
+        refresh_token = login.data["refresh"]
+        self.authenticate(self.user)
+
+        logout_resp = self.client.post(
+            reverse("auth-logout"),
+            {"refresh": refresh_token},
+            format="json",
+        )
+        self.assertEqual(logout_resp.status_code, status.HTTP_205_RESET_CONTENT)
+
+        reuse_resp = self.client.post(
+            reverse("token_refresh"),
+            {"refresh": refresh_token},
+            format="json",
+        )
+        self.assertEqual(reuse_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_logout_with_invalid_or_missing_token_returns_400(self) -> None:
+        self.authenticate(self.user)
+
+        missing_resp = self.client.post(reverse("auth-logout"), {}, format="json")
+        self.assertEqual(missing_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        invalid_resp = self.client.post(
+            reverse("auth-logout"),
+            {"refresh": "not-a-valid-jwt"},
+            format="json",
+        )
+        self.assertEqual(invalid_resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_logout_requires_authentication(self) -> None:
         response = self.client.post(
-            reverse("token_obtain_pair"),
-            {"email": self.user.email, "password": "WrongPassword!"},
+            reverse("auth-logout"),
+            {"refresh": "some-token"},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
-    def test_jwt_refresh_returns_new_access_token(self) -> None:
+    def test_auth_login_throttling_returns_429(self) -> None:
+        url = reverse("token_obtain_pair")
+        for _ in range(10):
+            resp = self.client.post(
+                url,
+                {"email": self.user.email, "password": "WrongPassword!"},
+                format="json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        throttled = self.client.post(
+            url,
+            {"email": self.user.email, "password": "WrongPassword!"},
+            format="json",
+        )
+        self.assertEqual(throttled.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class RegisterTests(BaseAPITestCase):
+    def test_public_registration_creates_non_staff_user_with_hashed_password(self) -> None:
+        raw_password = "UniqueStrongPass!99"
+        response = self.client.post(
+            reverse("auth-register"),
+            {
+                "username": "newuser",
+                "email": "newuser@example.com",
+                "password": raw_password,
+                "password_confirm": raw_password,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertNotIn("password", response.data)
+
+        created = User.objects.get(email="newuser@example.com")
+        self.assertFalse(created.is_staff)
+        self.assertFalse(created.is_superuser)
+        self.assertTrue(created.is_active)
+        self.assertNotEqual(created.password, raw_password)
+        self.assertTrue(created.check_password(raw_password))
+
+    def test_registration_ignores_privilege_escalation_fields(self) -> None:
+        response = self.client.post(
+            reverse("auth-register"),
+            {
+                "username": "sneaky",
+                "email": "sneaky@example.com",
+                "password": "UniqueStrongPass!99",
+                "password_confirm": "UniqueStrongPass!99",
+                "is_staff": True,
+                "is_superuser": True,
+                "is_active": False,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        created = User.objects.get(email="sneaky@example.com")
+        self.assertFalse(created.is_staff)
+        self.assertFalse(created.is_superuser)
+        self.assertTrue(created.is_active)
+
+    def test_registration_rejects_mismatched_and_weak_passwords(self) -> None:
+        mismatch = self.client.post(
+            reverse("auth-register"),
+            {
+                "username": "mismatch",
+                "email": "mismatch@example.com",
+                "password": "UniqueStrongPass!99",
+                "password_confirm": "DifferentPass!99",
+            },
+            format="json",
+        )
+        self.assertEqual(mismatch.status_code, status.HTTP_400_BAD_REQUEST)
+
+        weak = self.client.post(
+            reverse("auth-register"),
+            {
+                "username": "weakuser",
+                "email": "weak@example.com",
+                "password": "password",
+                "password_confirm": "password",
+            },
+            format="json",
+        )
+        self.assertEqual(weak.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_registration_throttling_returns_429(self) -> None:
+        url = reverse("auth-register")
+        for idx in range(10):
+            resp = self.client.post(
+                url,
+                {
+                    "username": f"user{idx}",
+                    "email": f"user{idx}@example.com",
+                    "password": "password",
+                    "password_confirm": "password",
+                },
+                format="json",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        throttled = self.client.post(
+            url,
+            {
+                "username": "user11",
+                "email": "user11@example.com",
+                "password": "UniqueStrongPass!99",
+                "password_confirm": "UniqueStrongPass!99",
+            },
+            format="json",
+        )
+        self.assertEqual(throttled.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class CurrentUserAndPasswordChangeTests(BaseAPITestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.password = "StrongPass123!"
+        self.user = create_user(
+            email="me@example.com",
+            username="meuser",
+            password=self.password,
+        )
+
+    def test_me_requires_authentication(self) -> None:
+        response = self.client.get(reverse("auth-me"))
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_me_get_and_patch_safe_fields_only(self) -> None:
+        self.authenticate(self.user)
+        url = reverse("auth-me")
+
+        get_resp = self.client.get(url)
+        self.assertEqual(get_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_resp.data["email"], self.user.email)
+
+        patch_resp = self.client.patch(
+            url,
+            {
+                "first_name": "Updated",
+                "preferences": {"genres": ["Sci-Fi"]},
+                "is_staff": True,
+                "is_superuser": True,
+                "is_active": False,
+                "email": "hacked@example.com",
+            },
+            format="json",
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Updated")
+        self.assertEqual(self.user.preferences, {"genres": ["Sci-Fi"]})
+        self.assertFalse(self.user.is_staff)
+        self.assertFalse(self.user.is_superuser)
+        self.assertTrue(self.user.is_active)
+        self.assertEqual(self.user.email, "me@example.com")
+
+    def test_password_change_updates_password_and_blacklists_refresh_tokens(self) -> None:
         login = self.client.post(
             reverse("token_obtain_pair"),
             {"email": self.user.email, "password": self.password},
             format="json",
         )
-        response = self.client.post(
-            reverse("token_refresh"),
-            {"refresh": login.data["refresh"]},
+        old_refresh = login.data["refresh"]
+        self.authenticate(self.user)
+
+        new_password = "BrandNewStrongPass!456"
+        change_resp = self.client.post(
+            reverse("auth-password-change"),
+            {
+                "old_password": self.password,
+                "new_password": new_password,
+                "new_password_confirm": new_password,
+            },
             format="json",
         )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn("access", response.data)
+        self.assertEqual(change_resp.status_code, status.HTTP_200_OK)
+
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(new_password))
+
+        # Previously issued refresh token must now be rejected.
+        refresh_resp = self.client.post(
+            reverse("token_refresh"),
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(refresh_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_password_change_rejects_wrong_old_or_weak_new_password(self) -> None:
+        self.authenticate(self.user)
+        url = reverse("auth-password-change")
+
+        wrong_old = self.client.post(
+            url,
+            {
+                "old_password": "WrongOldPassword!",
+                "new_password": "BrandNewStrongPass!456",
+                "new_password_confirm": "BrandNewStrongPass!456",
+            },
+            format="json",
+        )
+        self.assertEqual(wrong_old.status_code, status.HTTP_400_BAD_REQUEST)
+
+        weak_new = self.client.post(
+            url,
+            {
+                "old_password": self.password,
+                "new_password": "password",
+                "new_password_confirm": "password",
+            },
+            format="json",
+        )
+        self.assertEqual(weak_new.status_code, status.HTTP_400_BAD_REQUEST)
 
 
 class UserViewSetTests(BaseAPITestCase):
@@ -171,16 +433,28 @@ class UserViewSetTests(BaseAPITestCase):
         self.assertNotEqual(created.password, raw_updated)
         self.assertTrue(created.check_password(raw_updated))
 
-    @unittest.expectedFailure
+    def test_user_serializer_rejects_weak_password(self) -> None:
+        self.authenticate(self.staff)
+        response = self.client.post(
+            reverse("user-list"),
+            {
+                "username": "weakstaffuser",
+                "email": "weakstaff@example.com",
+                "password": "password",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_regular_user_cannot_modify_is_active(self) -> None:
-        # Finding H6 (fixed in Stage 4): UserSerializer exposes is_active as writable,
-        # allowing regular users to deactivate their own account.
         self.authenticate(self.user)
         response = self.client.patch(
             reverse("user-detail", kwargs={"pk": self.user.user_id}),
-            {"is_active": False},
+            {"is_active": False, "is_staff": True, "is_superuser": True},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.user.refresh_from_db()
         self.assertTrue(self.user.is_active)
+        self.assertFalse(self.user.is_staff)
+        self.assertFalse(self.user.is_superuser)

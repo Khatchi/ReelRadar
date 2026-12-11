@@ -1,11 +1,9 @@
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
-    """
-    Custom serializer for token pair authentication.
-    """
+    """Custom serializer for token pair authentication."""
 
     @classmethod
     def get_token(cls, user):
@@ -15,12 +13,18 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
     def validate(self, attrs):
         data = super().validate(attrs)
-        # Include user_id in the response data
         data['user_id'] = str(self.user.user_id)
         return data
 
+
 class CustomTokenObtainPairView(TokenObtainPairView):
-    """
-    Custom view for token pair authentication.
-    """
+    """Custom view for token pair authentication with auth throttling."""
+
     serializer_class = CustomTokenObtainPairSerializer
+    throttle_scope = 'auth'
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    """Token refresh view with auth throttling."""
+
+    throttle_scope = 'auth'

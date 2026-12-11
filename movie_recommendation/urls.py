@@ -11,9 +11,8 @@ from drf_yasg import openapi
 from drf_yasg.views import get_schema_view
 from rest_framework import permissions
 from rest_framework.routers import DefaultRouter
-from rest_framework_simplejwt.views import TokenRefreshView
 
-from accounts.auth import CustomTokenObtainPairView
+from accounts.auth import CustomTokenObtainPairView, CustomTokenRefreshView
 from accounts.views import UserViewSet
 from movies.views import MovieViewSet, RatingViewSet, WatchlistViewSet
 from recommendations.views import RecommendationViewSet
@@ -49,7 +48,8 @@ urlpatterns = [
     # rest_framework authentication
     path('api-auth/', include('rest_framework.urls')),
 
-    # JWT authentication endpoints
+    # Account & JWT authentication endpoints
+    path('api/auth/', include('accounts.urls')),
     path('api/token/', CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    path('api/token/refresh/', CustomTokenRefreshView.as_view(), name='token_refresh'),
 ]
