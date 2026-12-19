@@ -16,6 +16,7 @@ jsonschema-specifications==2025.9.1
 psycopg2-binary==2.9.10
 PyJWT==2.15.1
 PyYAML==6.0.4
+redis==8.2.1
 referencing==0.37.0
 requests==2.33.0
 rpds-py==2026.9.1

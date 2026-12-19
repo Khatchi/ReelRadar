@@ -235,6 +235,9 @@ SPECTACULAR_SETTINGS = {
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,
     'SECURITY': [{'jwtAuth': []}],
+    'ENUM_NAME_OVERRIDES': {
+        'DependencyHealthEnum': ['ok', 'unavailable'],
+    },
 }
 
 # TMDB API settings
@@ -294,15 +297,29 @@ LOGGING = {
 }
 
 # Cache configuration
-# Note: LocMemCache is per-process memory. Under multiple Gunicorn workers,
-# each worker keeps independent cache entries and DRF throttle counters.
-# Switch to a shared backend (e.g., Redis) for multi-worker deployments.
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
-        'LOCATION': 'reelradar-default',
+# When REDIS_URL is set (e.g. in Docker Compose or production), use Django's
+# built-in RedisCache so cache entries and DRF throttle counters are shared
+# across all Gunicorn workers. Otherwise fall back to LocMemCache for local dev.
+REDIS_URL = env('REDIS_URL', default='')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'KEY_PREFIX': 'reelradar',
+            'OPTIONS': {
+                'socket_connect_timeout': 2,
+                'socket_timeout': 2,
+            },
+        }
     }
-}
+else:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'reelradar-default',
+        }
+    }
 
 
 

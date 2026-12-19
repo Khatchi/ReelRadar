@@ -14,8 +14,10 @@ from movie_recommendation.testing import (
 from movies.tmdb import TMDbError
 from recommendations.services import (
     MAX_TMDB_CALLS_PER_REQUEST,
+    _user_cache_key,
     build_taste_profile,
     get_recommendations_for_user,
+    invalidate_user_recommendations,
 )
 
 GENRE_MAP = {
@@ -151,6 +153,17 @@ class RecommendationServiceTests(BaseAPITestCase):
         )
         self.assertLessEqual(total_calls, MAX_TMDB_CALLS_PER_REQUEST)
         self.assertEqual(mock_seed_recs.call_count, 3)
+
+    def test_invalidate_user_recommendations_increments_version_atomically(self) -> None:
+        key_v0 = _user_cache_key(self.user.user_id, 10)
+        invalidate_user_recommendations(self.user.user_id)
+        key_v1 = _user_cache_key(self.user.user_id, 10)
+        invalidate_user_recommendations(self.user.user_id)
+        key_v2 = _user_cache_key(self.user.user_id, 10)
+
+        self.assertIn(":v0:", key_v0)
+        self.assertIn(":v1:", key_v1)
+        self.assertIn(":v2:", key_v2)
 
 
 class RecommendationViewSetTests(BaseAPITestCase):

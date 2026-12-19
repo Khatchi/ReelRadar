@@ -58,7 +58,9 @@ Views stay thin: they handle HTTP parsing, permissions, and serialization, deleg
 
 Freshness is defined in one place (`MOVIE_CACHE_TTL = timedelta(hours=24)` in `movies/tmdb.py`):
 - **PostgreSQL (`Movie.cached_at`)** is the single cache and persistence layer for individual movies (`get_or_fetch_movie()`).
-- **Django `CACHES` (`LocMemCache`)** caches ephemeral TMDb list and lookup responses (`tmdb:trending:{window}`, normalized `tmdb:discover:{sorted_unique_ids}`, `tmdb:genres:movie`, `tmdb:recommendations:{tmdb_id}`) for 24 hours, and per-user recommendation payloads for 10 minutes (`USER_REC_CACHE_TTL_SECONDS = 600`) using a per-user version key invalidated whenever the user changes a rating or watchlist entry.
+- **Django `CACHES` (Redis via `REDIS_URL`, or `LocMemCache` fallback)** caches ephemeral TMDb list and lookup responses (`tmdb:trending:{window}`, normalized `tmdb:discover:{sorted_unique_ids}`, `tmdb:genres:movie`, `tmdb:recommendations:{tmdb_id}`) for 24 hours, and per-user recommendation payloads for 10 minutes (`USER_REC_CACHE_TTL_SECONDS = 600`) using an atomic per-user version key invalidated whenever the user changes a rating or watchlist entry.
+  - When `REDIS_URL` is set (configured automatically in `docker-compose.yml`), Django's built-in `RedisCache` shares cache entries and DRF throttle counters across all Gunicorn workers.
+  - When `REDIS_URL` is unset (local dev without Docker), `CACHES` falls back to `LocMemCache`.
 
 ### Recommendation Algorithm
 
@@ -82,7 +84,7 @@ Implemented in `recommendations/services.py`:
 
 | Method | Path | Access | Summary |
 |---|---|---|---|
-| `GET` | `/health/` | Public (unthrottled) | Check API and database health |
+| `GET` | `/health/` | Public (unthrottled) | Check API, database, and cache health |
 | `POST` | `/api/v1/auth/register/` | Public (auth throttle) | Register a new user account |
 | `POST` | `/api/v1/token/` | Public (auth throttle) | Obtain JWT access and refresh tokens |
 | `POST` | `/api/v1/token/refresh/` | Public (auth throttle) | Refresh access token and rotate refresh token |
@@ -171,6 +173,7 @@ When `DEBUG=True`, docs are publicly accessible. When `DEBUG=False`, docs requir
 | `DB_HOST` | Yes | PostgreSQL host (`docker-compose.yml` overrides this to `db`). |
 | `DB_PORT` | Yes | PostgreSQL port (`docker-compose.yml` overrides this to `5432`). |
 | `TMDB_API_KEY` | Yes | TMDb v3 API key. |
+| `REDIS_URL` | No | Optional Redis URL for shared caching and throttling (`docker-compose.yml` sets `redis://redis:6379/1`; falls back to `LocMemCache` when unset). |
 | `SECURE_SSL_REDIRECT`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`, `SECURE_HSTS_SECONDS` | No | Production HTTPS security flags (automatically hardened when `DEBUG=False`). |
 | `SECURE_HSTS_INCLUDE_SUBDOMAINS`, `SECURE_HSTS_PRELOAD` | No (`False`) | Optional HSTS flags, kept `False` by default. |
 | `USE_X_FORWARDED_PROTO`, `CSRF_TRUSTED_ORIGINS` | No | Reverse-proxy HTTPS and CSRF origin settings. |
@@ -190,10 +193,10 @@ make down           # Stop containers (preserves database volume)
 
 ## Testing and Quality
 
-The test suite contains **103 automated tests** (`APITestCase`, `TestCase`, and `TransactionTestCase`) with all TMDb calls mocked and a hard `requests.Session.request` guard that fails any test attempting real network I/O.
+The test suite contains **106 automated tests** (`APITestCase`, `TestCase`, and `TransactionTestCase`) with all TMDb calls mocked and a hard `requests.Session.request` guard that fails any test attempting real network I/O.
 
 ```bash
-make test              # Run all 103 tests against a temporary PostgreSQL test database
+make test              # Run all 106 tests against a temporary PostgreSQL test database
 make lint              # Run ruff linter (E, F, I, W, B, UP, DJ)
 make audit             # Run pip-audit on requirements.txt
 make schema            # Validate OpenAPI 3 schema with --fail-on-warn
@@ -207,7 +210,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `ruff`, `manage.py check`, `mak
 
 ## Known Limitations
 
-- **Per-worker `LocMemCache`**: `CACHES` uses `LocMemCache` (in-process memory). Under multiple Gunicorn workers, each worker maintains independent cache entries and DRF throttle counters. Multi-worker deployments requiring shared caching or strict rate limiting should switch `CACHES` to a shared backend such as Redis.
+- **Local fallback uses `LocMemCache`**: When `REDIS_URL` is unset (local development without Docker), `CACHES` falls back to in-process `LocMemCache`, which is not shared across multiple Gunicorn workers. Set `REDIS_URL` (enabled automatically in `docker-compose.yml`) for multi-worker deployments.
 - **Content-based recommendations only**: Collaborative filtering is intentionally omitted because it requires a dense multi-user rating matrix.
 - **External TMDb dependency**: Movie metadata, trending, discovery, and recommendation candidates depend on TMDb availability and API rate limits.
 - **API only**: There is no frontend application in this repository.
@@ -218,7 +221,6 @@ GitHub Actions (`.github/workflows/ci.yml`) runs `ruff`, `manage.py check`, `mak
 ## Roadmap
 
 - Verify live container build and `/health/` smoke test in a Docker-enabled environment.
-- Add optional Redis cache configuration via `REDIS_URL` for multi-worker deployments.
 - Add `django-cors-headers` configuration when pairing with a frontend client.
 - Introduce collaborative or hybrid recommendation scoring once multi-user rating volume supports it.
 

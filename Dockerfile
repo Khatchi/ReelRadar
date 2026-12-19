@@ -36,8 +36,7 @@ EXPOSE 8000
 
 ENTRYPOINT ["./docker-entrypoint.sh"]
 
-# Note: CACHES uses LocMemCache (per-process memory). Under multiple Gunicorn
-# workers, each worker maintains independent cache entries and DRF throttle
-# counters. Switch CACHES to a shared store (e.g., Redis) for multi-worker
-# production deployments requiring shared caching or strict rate limiting.
+# Set REDIS_URL (done automatically in docker-compose.yml) to share cache
+# entries and DRF throttle counters across Gunicorn workers; when unset,
+# CACHES falls back to per-process LocMemCache.
 CMD ["gunicorn", "movie_recommendation.wsgi:application", "--bind", "0.0.0.0:8000", "--workers", "2", "--threads", "2", "--timeout", "60", "--access-logfile", "-"]

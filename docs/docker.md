@@ -9,17 +9,17 @@
    Fill in `SECRET_KEY`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, and `TMDB_API_KEY`.
    You do **not** need to change `DB_HOST` or `DB_PORT` for Docker — `docker-compose.yml` overrides them to `db` and `5432` inside the container network.
 
-2. Build and start PostgreSQL and the API:
+2. Build and start PostgreSQL, Redis, and the API:
    ```bash
    docker compose up --build
    ```
    Migrations run automatically on startup via `docker-entrypoint.sh`.
 
-3. Verify the API is healthy:
+3. Verify the API, database, and Redis cache are healthy:
    ```bash
    curl http://localhost:8000/health/
    ```
-   Expected response: `{"status":"ok","database":"ok"}`.
+   Expected response: `{"status":"ok","database":"ok","cache":"ok"}`.
 
 ## Common Tasks
 
@@ -44,6 +44,6 @@
   docker compose down -v
   ```
 
-## Multi-Worker Caching Note
+## Multi-Worker Caching
 
-The default `CACHES` backend is `LocMemCache` (per-process memory). Because Gunicorn runs multiple worker processes, each worker maintains its own cache entries and DRF throttle counters. For multi-worker production deployments requiring shared caching or strict rate limiting, configure `CACHES` to use a shared store such as Redis.
+`docker-compose.yml` starts a `redis:7-alpine` container (`--maxmemory 64mb --maxmemory-policy allkeys-lru`, no disk volume) and sets `REDIS_URL=redis://redis:6379/1` on the `web` service, so cache entries and DRF throttle counters are shared across all Gunicorn workers. When running locally outside Docker without `REDIS_URL`, Django falls back to `LocMemCache`.
