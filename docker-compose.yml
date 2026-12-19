@@ -15,18 +15,31 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   web:
     build: .
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     env_file:
       - .env
     environment:
-      # Override local host/port so the container talks to the Compose Postgres service
+      # Override local host/port/cache so the container talks to Compose services
       DB_HOST: db
       DB_PORT: 5432
+      REDIS_URL: redis://redis:6379/1
     ports:
       - "8000:8000"
     healthcheck:

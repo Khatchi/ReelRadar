@@ -18,6 +18,12 @@ def _block_network(*args: Any, **kwargs: Any) -> None:
 @override_settings(
     TMDB_API_KEY="test-tmdb-key",
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+    CACHES={
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "reelradar-test",
+        }
+    },
 )
 class BaseAPITestCase(APITestCase):
     """Shared APITestCase with isolated cache and a hard no-network guard."""

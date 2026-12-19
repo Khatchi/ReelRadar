@@ -38,6 +38,30 @@ class SettingsConfigTests(SimpleTestCase):
             auth_classes,
         )
 
+    def test_redis_url_switches_caches_to_redis_and_falls_back_to_locmem(self) -> None:
+        import movie_recommendation.settings as project_settings
+
+        try:
+            with patch.dict(os.environ, {"REDIS_URL": "redis://redis:6379/1"}):
+                importlib.reload(project_settings)
+                cfg = project_settings.CACHES["default"]
+                self.assertEqual(
+                    cfg["BACKEND"],
+                    "django.core.cache.backends.redis.RedisCache",
+                )
+                self.assertEqual(cfg["LOCATION"], "redis://redis:6379/1")
+                self.assertEqual(cfg["KEY_PREFIX"], "reelradar")
+                self.assertEqual(cfg["OPTIONS"]["socket_timeout"], 2)
+
+            with patch.dict(os.environ, {"REDIS_URL": ""}):
+                importlib.reload(project_settings)
+                self.assertEqual(
+                    project_settings.CACHES["default"]["BACKEND"],
+                    "django.core.cache.backends.locmem.LocMemCache",
+                )
+        finally:
+            importlib.reload(project_settings)
+
 
 class VersioningAndErrorFormatTests(BaseAPITestCase):
     def setUp(self) -> None:
@@ -162,7 +186,10 @@ class HealthAndDocsTests(BaseAPITestCase):
     def test_health_returns_200_when_database_is_reachable(self) -> None:
         response = self.client.get(reverse("health-check"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data, {"status": "ok", "database": "ok"})
+        self.assertEqual(
+            response.data,
+            {"status": "ok", "database": "ok", "cache": "ok"},
+        )
 
     @patch("movie_recommendation.health.connection.cursor")
     def test_health_returns_503_when_database_is_unavailable(self, mock_cursor) -> None:
@@ -173,8 +200,24 @@ class HealthAndDocsTests(BaseAPITestCase):
         response = self.client.get(reverse("health-check"))
 
         self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
-        self.assertEqual(response.data, {"status": "error", "database": "unavailable"})
+        self.assertEqual(
+            response.data,
+            {"status": "error", "database": "unavailable", "cache": "ok"},
+        )
         self.assertNotIn("password=secret", str(response.data))
+
+    @patch("movie_recommendation.health.cache.set")
+    def test_health_returns_503_when_cache_is_unavailable(self, mock_cache_set) -> None:
+        mock_cache_set.side_effect = ConnectionError("redis://:supersecret@redis:6379/1 refused")
+
+        response = self.client.get(reverse("health-check"))
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(
+            response.data,
+            {"status": "error", "database": "ok", "cache": "unavailable"},
+        )
+        self.assertNotIn("supersecret", str(response.data))
 
     def test_docs_access_policy_under_debug_true_and_false(self) -> None:
         from django.test import override_settings

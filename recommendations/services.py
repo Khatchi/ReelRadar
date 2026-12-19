@@ -62,10 +62,14 @@ def _user_version_key(user_id: Any) -> str:
 
 
 def invalidate_user_recommendations(user_id: Any) -> None:
-    """Bump the per-user cache version so all cached recommendation limits are invalidated."""
+    """Atomically bump the per-user cache version to invalidate all cached limits."""
     key = _user_version_key(user_id)
-    current = cache.get(key, 0)
-    cache.set(key, int(current) + 1, USER_REC_CACHE_TTL_SECONDS * 24)
+    ttl = USER_REC_CACHE_TTL_SECONDS * 24
+    cache.add(key, 0, ttl)
+    try:
+        cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, ttl)
 
 
 def _user_cache_key(user_id: Any, limit: int) -> str:

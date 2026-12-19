@@ -13,8 +13,8 @@ This report audits the current codebase against the 9-point Definition of Done e
 | 3 | Security | **Met** | IDOR fixed, read-only server fields, registration + password validation, rotating/blacklisted JWT, logout, throttling, safe `DEBUG`, production flags, key redaction. |
 | 4 | Data model | **Met** | `ForeignKey(Movie)` with safe 3-step backfill migration, `1..10` integer bounds (`CheckConstraint` + validators + serializer), `UniqueConstraint`, transactional aggregates. |
 | 5 | Recommendation logic | **Met** | Pure content-based engine in `recommendations/services.py`, named weights, reasons, rated/watchlisted exclusion, cold-start fallback, per-user versioned cache, call cap. |
-| 6 | Caching | **Met** | Explicit `CACHES` (`LocMemCache`), normalized keys, single 24h TTL, clear DB vs Django cache split. |
-| 7 | Tests | **Met** | 103 passing tests, hard no-network guard, mocked TMDb, 0 `expectedFailure` remaining. |
+| 6 | Caching | **Met** | Env-driven Redis (`REDIS_URL` -> Django `RedisCache`, shared across Gunicorn workers in Docker Compose) with `LocMemCache` fallback, normalized keys, atomic version invalidation, single 24h TTL. |
+| 7 | Tests | **Met** | 106 passing tests, hard no-network guard, mocked TMDb, 0 `expectedFailure` remaining. |
 | 8 | Tooling and ops | **Partly met** | All files, CI, `Makefile`, `ruff`, `pip-audit` (0 vulns), OpenAPI 3 (0 warnings), `/health/`, logging, Gunicorn/WhiteNoise are in place; live Docker smoke test is pending Docker Desktop WSL 2 integration. |
 | 9 | Documentation | **Met** | Accurate `README.md`, `docs/docker.md`, `.env.example`, and this gap report. |
 
@@ -56,12 +56,12 @@ This report audits the current codebase against the 9-point Definition of Done e
 - Taste profile (`build_taste_profile`, lines 73–129), deterministic scoring with named weights (`score_candidate`, lines 132–166), exclusion of rated and watchlisted movies (lines 84, 255, 275), cold-start and anonymous popularity fallback (`_popularity_fallback`, lines 191–232), 5-call cap (`MAX_TMDB_CALLS_PER_REQUEST = 5`, lines 21, 240–279), early degradation on `TMDbError` (lines 250–252), and versioned per-user cache invalidation (lines 58–70, called from `movies/views.py:114, 120, 128, 149, 154`).
 
 ### 6. Caching — Met
-- Explicit `CACHES` (`LocMemCache`) with multi-worker limitation comment in `movie_recommendation/settings.py:254-263`.
-- Single 24-hour TTL (`MOVIE_CACHE_TTL` in `movies/tmdb.py:18-19`), normalized discover keys (`normalize_discover_cache_key` in `movies/tmdb.py:22-26`), and clear separation between PostgreSQL individual movie caching and Django cache for list/genre/recommendation payloads.
+- Env-driven `CACHES` in `movie_recommendation/settings.py:296-318`: uses Django's built-in `RedisCache` (`KEY_PREFIX='reelradar'`, 2s socket timeouts) when `REDIS_URL` is set (automatically enabled via `redis:7-alpine` in `docker-compose.yml`), falling back to `LocMemCache` when unset for local dev/tests.
+- Single 24-hour TTL (`MOVIE_CACHE_TTL` in `movies/tmdb.py:18-19`), normalized discover keys (`normalize_discover_cache_key` in `movies/tmdb.py:22-26`), atomic version-key invalidation (`cache.add` + `cache.incr` in `recommendations/services.py:64-72`), and clear separation between PostgreSQL individual movie caching and Django cache for list/genre/recommendation payloads.
 
 ### 7. Tests — Met
-- 103 passing tests (`0` failures, `0` errors, `0` `expectedFailure`) across `movie_recommendation/tests.py`, `accounts/tests.py`, `movies/tests/test_movies.py`, `movies/tests/test_ratings_watchlist.py`, `movies/tests/test_migrations.py`, and `recommendations/tests.py`.
-- Hard no-network guard in `movie_recommendation/testing.py:26-30` (`requests.Session.request` patched).
+- 106 passing tests (`0` failures, `0` errors, `0` `expectedFailure`) across `movie_recommendation/tests.py`, `accounts/tests.py`, `movies/tests/test_movies.py`, `movies/tests/test_ratings_watchlist.py`, `movies/tests/test_migrations.py`, and `recommendations/tests.py`.
+- Hard no-network guard in `movie_recommendation/testing.py:26-30` (`requests.Session.request` patched) and explicit `LocMemCache` override in `BaseAPITestCase` so tests never require a running Redis server.
 
 ### 8. Tooling and Ops — Partly Met
 - **Met**: Extended `ruff` config (`pyproject.toml`), pinned UTF-8 `requirements.txt` & `requirements-dev.txt`, `pip-audit` passing with 0 known vulnerabilities (Django `5.2.20` LTS, DRF `3.18.2`, `requests` `2.33.0`), `drf-spectacular` OpenAPI 3 validated with `--fail-on-warn` (0 warnings, 0 errors), `/health/` endpoint (`movie_recommendation/health.py`), structured console `LOGGING` (`movie_recommendation/settings.py:209-251`), `Dockerfile`, `docker-entrypoint.sh`, `.dockerignore`, `docker-compose.yml`, `.github/workflows/ci.yml`, `Makefile`, Gunicorn, and WhiteNoise.
@@ -73,10 +73,9 @@ This report audits the current codebase against the 9-point Definition of Done e
 
 ---
 
-## Top 5 Remaining Improvements
+## Top 4 Remaining Improvements
 
-1. **Run the live Docker smoke test**: Enable Docker Desktop WSL 2 integration (or run in a Docker-enabled environment) and verify `make up`, `curl http://localhost:8000/health/`, `make docker-test`, and `make down`.
-2. **Add optional Redis cache support**: Allow configuring `CACHES` via `REDIS_URL` (with `LocMemCache` fallback) so multi-worker Gunicorn deployments share TMDb caches, per-user recommendation caches, and DRF throttle counters.
-3. **Add CORS configuration when pairing a frontend**: Install and configure `django-cors-headers` with env-driven `CORS_ALLOWED_ORIGINS` once a browser frontend consumes `/api/v1/`.
-4. **Standardize pagination on custom movie list actions**: Optionally paginate `MovieViewSet.trending` and `MovieViewSet.discover` so every list endpoint returns the same `{"count", "next", "previous", "results"}` shape.
-5. **Clean up minor legacy model metadata**: Convert `accounts.User.phone_number` from `null=True` to `default=""` (removing the `DJ001` ignore in `pyproject.toml`) and drop the redundant explicit `username_idx`/`email_idx` indexes in a future migration.
+1. **Run the live Docker smoke test**: Enable Docker Desktop WSL 2 integration (or run in a Docker-enabled environment) and verify `make up`, `curl http://localhost:8000/health/` (verifying both PostgreSQL and Redis), `make docker-test`, and `make down`.
+2. **Add CORS configuration when pairing a frontend**: Install and configure `django-cors-headers` with env-driven `CORS_ALLOWED_ORIGINS` once a browser frontend consumes `/api/v1/`.
+3. **Standardize pagination on custom movie list actions**: Optionally paginate `MovieViewSet.trending` and `MovieViewSet.discover` so every list endpoint returns the same `{"count", "next", "previous", "results"}` shape.
+4. **Clean up minor legacy model metadata**: Convert `accounts.User.phone_number` from `null=True` to `default=""` (removing the `DJ001` ignore in `pyproject.toml`) and drop the redundant explicit `username_idx`/`email_idx` indexes in a future migration.
